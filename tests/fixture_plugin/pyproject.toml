@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentexp-test-plugins"
+version = "1.0.0"
+description = "Test-only plugin fixtures; never used as benchmark performance agents"
+requires-python = ">=3.11"
+
+[project.entry-points."agentexp.agents"]
+fixture_agent = "agentexp_test_plugins:FixtureAgent"
+
+[project.entry-points."agentexp.benchmarks"]
+fixture_score = "agentexp_test_plugins:FixtureBenchmark"
+
+[project.entry-points."agentexp.metrics"]
+output_words = "agentexp_test_plugins:OutputWords"
+
+[tool.setuptools]
+py-modules = ["agentexp_test_plugins"]

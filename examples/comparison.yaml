@@ -1,0 +1,35 @@
+schema_version: 1
+name: direct-react-comparison
+benchmark:
+  plugin: jsonl
+  version: "1.0"
+  parameters: {path: tasks.jsonl}
+variants:
+  - id: direct
+    agent: {plugin: direct, version: "1.0"}
+  - id: react
+    agent: {plugin: react, version: "1.0", parameters: {max_steps: 8}}
+shared:
+  model:
+    id: openai-api/local/local-model  # Replace the final part with your served model ID.
+    base_url: http://127.0.0.1:8000/v1
+    api: chat_completions
+    generation: {temperature: 0, max_tokens: 2048}
+  tools: {allowed: []}
+  state_policy: isolated_per_trial
+requirements:
+  controlled_variables: [model, tools]
+  hard_limits: [timeout]
+execution:
+  repetitions: 3
+  seed: 42
+  concurrency: 1
+  timeout_seconds: 600
+  budget: {max_tokens_per_trial: 20000, max_tokens_total: 200000}
+  human_intervention: forbid
+metrics:
+  - {plugin: benchmark_score, required: true}
+  - {plugin: token_usage, required: true}
+  - {plugin: cost, required: false}
+  - {plugin: runtime, required: true}
+  - {plugin: human_intervention, required: true}

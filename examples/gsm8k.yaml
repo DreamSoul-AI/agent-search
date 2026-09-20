@@ -1,0 +1,26 @@
+schema_version: 1
+name: gsm8k-direct-react
+benchmark:
+  plugin: gsm8k
+  version: "1.0"
+  split: test
+  parameters:
+    path: data/gsm8k-test.jsonl
+    revision: replace-with-the-source-commit
+    limit: 10
+variants:
+  - id: direct
+    agent: {plugin: direct, version: "1.0"}
+  - id: dreamark
+    agent: {plugin: dreamark_react, version: "1.0"}
+shared:
+  model:
+    id: openai-api/local/local-model
+    base_url: http://127.0.0.1:8000/v1
+    api: chat_completions
+    generation: {temperature: 0, max_tokens: 2048}
+  tools: {allowed: []}
+execution:
+  repetitions: 3
+  concurrency: 1
+  timeout_seconds: 600

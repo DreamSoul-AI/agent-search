@@ -1,0 +1,22 @@
+schema_version: 1
+name: interactive-environment-comparison
+benchmark:
+  plugin: counter
+  version: "1.0"
+  parameters: {initial: 0, targets: [2, 5]}
+variants:
+  - id: direct
+    agent: {plugin: direct, version: "1.0"}
+  - id: react
+    agent: {plugin: react, version: "1.0"}
+shared:
+  model:
+    id: openai-api/local/local-model
+    base_url: http://127.0.0.1:8000/v1
+    api: chat_completions
+    generation: {temperature: 0, max_tokens: 2048}
+  tools: {allowed: [add], version: "1"}
+execution:
+  repetitions: 3
+  timeout_seconds: 600
+  concurrency: 1

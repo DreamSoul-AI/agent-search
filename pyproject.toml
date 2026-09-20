@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentexp"
+version = "0.1.0"
+description = "Independent, evidence-based agent benchmark experiments"
+requires-python = ">=3.11"
+dependencies = ["inspect-ai==0.3.266", "pydantic>=2.12,<3", "PyYAML>=6,<7", "filelock>=3.18,<4", "psutil>=7,<8"]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10", "pytest-asyncio>=1,<2"]
+openai = ["openai==3.16.2"]
+
+[project.scripts]
+agentexp = "agentexp.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
