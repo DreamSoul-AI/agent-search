@@ -5,3 +5,6 @@ __pycache__/
 .pytest_cache/
 build/
 .test-runs/
+
+# Custom pytest temporary directories
+/.pytest-*/
