@@ -8,7 +8,7 @@ variants:
   - id: direct
     agent: {plugin: direct, version: "1.0"}
   - id: react
-    agent: {plugin: react, version: "1.0"}
+    agent: {plugin: react, version: "1.1"}
 shared:
   model:
     id: openai-api/local/local-model

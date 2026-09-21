@@ -99,8 +99,13 @@ def _tick_schedule(store, schedule, now, launch):
         experiment = store.get("experiment", current)
         status = experiment["status"]
         if status in {"completed", "finished_with_errors", "cancelled"}:
-            attempts = [a for t in store.list("trial", current) for a in store.list("attempt", t["id"])]
-            infra = any(a["status"] == "infra_error" for a in attempts) and not any(t["status"] == "completed" for t in store.list("trial", current))
+            trials = store.list("trial", current)
+            attempts = [a for t in trials for a in store.list("attempt", t["id"])]
+            # Native startup/provider failures can finish before any sample
+            # exists, so no Attempt is available to carry infra_error.
+            native_failure = any(r["status"] == "error" and r.get("observed_samples") == 0
+                                 for r in store.list("native_run", current))
+            infra = (native_failure or any(a["status"] == "infra_error" for a in attempts)) and not any(t["status"] == "completed" for t in trials)
             count = schedule["consecutive_infra_failures"] + 1 if infra else 0
             # A progress snapshot, or a terminal snapshot from an earlier
             # resume, does not replace the current execution's final report.

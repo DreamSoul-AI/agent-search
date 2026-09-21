@@ -135,6 +135,9 @@ def resume(store: Store, experiment_id: str) -> dict:
     A lost worker is never silently replayed. Confirmed execution can be rescored.
     State advances only after a selected completed attempt is committed.
     """
+    if store.get("experiment", experiment_id)["config"]["benchmark"].get("backend", "plugin") != "plugin":
+        from .native import resume as resume_native
+        return resume_native(store, experiment_id)
     with FileLock(str(store.directory(experiment_id) / "runner.lock"), timeout=0):
         experiment = store.get("experiment", experiment_id)
         check_versions(experiment)

@@ -11,8 +11,8 @@ benchmark:
 variants:
   - id: direct
     agent: {plugin: direct, version: "1.0"}
-  - id: dreamark
-    agent: {plugin: dreamark_react, version: "1.0"}
+  - id: react
+    agent: {plugin: react, version: "1.1"}
 shared:
   model:
     id: openai-api/local/local-model

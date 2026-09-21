@@ -282,10 +282,9 @@ async def test_experiment_budget_stops_next_call_across_trials(tmp_path, monkeyp
     assert not any(e["kind"] == "model_call_started" for e in store.events("attempt_test"))
 
 
-async def test_dreamark_agent_real_inspect_and_gsm8k_protocol(tmp_path, monkeypatch):
-    pytest.importorskip("dreamark.backend.module.public.api.react_agent")
+async def test_native_react_real_inspect_and_gsm8k_protocol(tmp_path, monkeypatch):
     from agentexp.builtins import GSM8KBenchmark
-    config = ExperimentConfig.model_validate({"name": "dreamark-inspect-gsm8k", "benchmark": {"plugin": "gsm8k", "parameters": {"path": str(tmp_path / "unused.jsonl"), "revision": "synthetic-fixture-v1"}, "split": "test"}, "variants": [{"id": "a", "agent": {"plugin": "dreamark_react"}}]}).model_dump(mode="json")
+    config = ExperimentConfig.model_validate({"name": "native-react-inspect-gsm8k", "benchmark": {"plugin": "gsm8k", "parameters": {"path": str(tmp_path / "unused.jsonl"), "revision": "synthetic-fixture-v1"}, "split": "test"}, "variants": [{"id": "a", "agent": {"plugin": "react"}}]}).model_dump(mode="json")
     store = Store(tmp_path)
     task = TaskSpec("gsm8k-fixture", 'Two apples plus two apples? Give the final answer in the format "#### <answer>".', "2 + 2 = 4\n#### 4")
     store.put("experiment", "exp_test", {"id": "exp_test", "config": config, "tasks": [asdict(task)], "protocol": GSM8KBenchmark.protocol})

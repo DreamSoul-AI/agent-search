@@ -3,7 +3,7 @@ from importlib import import_module
 from typing import Any
 
 BUILTINS = {
-    "agents": {"direct": "agentexp.builtins:DirectAgent", "react": "agentexp.builtins:ReActAgent", "dreamark_react": "agentexp.dreamark_adapter:DreamArkReActAgent"},
+    "agents": {"direct": "agentexp.builtins:DirectAgent", "react": "agentexp.native_react:InspectReActAgent"},
     "benchmarks": {"jsonl": "agentexp.builtins:JsonlBenchmark", "gsm8k": "agentexp.builtins:GSM8KBenchmark", "counter": "agentexp.builtins:CounterBenchmark"},
     "metrics": {n: f"agentexp.metrics:{c}" for n, c in {"benchmark_score": "BenchmarkScore", "token_usage": "TokenUsage", "cost": "Cost", "runtime": "Runtime", "human_intervention": "HumanIntervention"}.items()},
 }

@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from filelock import FileLock
+
 SECRET = re.compile(r"^(api[_-]?key|authorization|password|secret|access[_-]?token|refresh[_-]?token)$", re.I)
 
 
@@ -49,8 +51,12 @@ class Store:
     def __init__(self, root: str | Path = ".agentexp"):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
-        with self.connection() as connection:
-            connection.executescript("""
+        # Changing journal mode races with another process opening a new ledger.
+        # Serialize initialization only; normal transactions still use SQLite WAL.
+        with FileLock(str(self.root / "initialize.lock"), timeout=30):
+            with self.connection() as connection:
+                connection.execute("PRAGMA journal_mode=WAL")
+                connection.executescript("""
                 CREATE TABLE IF NOT EXISTS records (
                     kind TEXT NOT NULL, id TEXT NOT NULL, parent TEXT,
                     payload TEXT NOT NULL, PRIMARY KEY(kind,id));
@@ -66,7 +72,6 @@ class Store:
     def connection(self):
         connection = sqlite3.connect(self.root / "ledger.sqlite3", timeout=30)
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA journal_mode=WAL")
         try:
             with connection:
                 yield connection

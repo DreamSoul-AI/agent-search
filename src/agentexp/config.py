@@ -19,6 +19,15 @@ class Plugin(StrictModel):
 
 class BenchmarkConfig(Plugin):
     split: str = "evaluation"
+    backend: Literal["plugin", "inspect", "evalscope"] = "plugin"
+    options: dict[str, Any] = Field(default_factory=dict)
+    python: str | None = None
+
+    @model_validator(mode="after")
+    def native_options(self):
+        if self.backend == "plugin" and (self.options or self.python):
+            raise ValueError("benchmark.options/python require a native backend")
+        return self
 
 
 class ModelConfig(StrictModel):
@@ -35,6 +44,7 @@ class ModelConfig(StrictModel):
 class ToolsConfig(StrictModel):
     allowed: list[str] = Field(default_factory=list)
     version: str = "1"
+    inspect: list[Plugin] = Field(default_factory=list)
 
 
 class Shared(StrictModel):
@@ -106,12 +116,26 @@ class ExperimentConfig(StrictModel):
     report: ReportConfig = Field(default_factory=ReportConfig)
     schedule: ScheduleConfig | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def native_defaults(cls, data):
+        if isinstance(data, dict) and data.get("benchmark", {}).get("backend", "plugin") != "plugin":
+            data = dict(data)
+            # Native evaluators own their sandbox/tool lifecycle. Do not claim
+            # that killing our worker proves their external work has stopped.
+            data.setdefault("requirements", {"controlled_variables": ["model"], "hard_limits": []})
+            data.setdefault("metrics", [{"plugin": name, "required": name == "benchmark_score"}
+                for name in ("benchmark_score", "token_usage", "cost", "runtime", "human_intervention")])
+        return data
+
     @model_validator(mode="after")
     def unique_ids(self):
         if len({v.id for v in self.variants}) != len(self.variants):
             raise ValueError("variant IDs must be unique")
         if len({m.plugin for m in self.metrics}) != len(self.metrics):
             raise ValueError("metric plugins must be unique")
+        if self.shared.tools.inspect and self.benchmark.backend != "inspect":
+            raise ValueError("shared.tools.inspect requires benchmark.backend=inspect")
         return self
 
 
@@ -120,7 +144,25 @@ def load_config(path: str | Path) -> ExperimentConfig:
     data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     # File locations belong to benchmark plugins; the provided file plugins use path.
     if isinstance(data, dict):
-        parameters = data.get("benchmark", {}).get("parameters", {})
+        benchmark = data.get("benchmark", {})
+        parameters = benchmark.get("parameters", {})
         if "path" in parameters:
             parameters["path"] = str((path.parent / parameters["path"]).resolve())
+        if benchmark.get("backend") == "evalscope" and "local_path" in parameters:
+            parameters["local_path"] = str((path.parent / parameters["local_path"]).resolve())
+        if benchmark.get("python"):
+            benchmark["python"] = str((path.parent / benchmark["python"]).resolve())
+        # Inspect task files are interpreted relative to the experiment YAML.
+        reference = benchmark.get("plugin", "")
+        file, separator, name = reference.partition("@")
+        if benchmark.get("backend") == "inspect" and file.endswith(".py"):
+            benchmark["plugin"] = str((path.parent / file).resolve()) + (separator + name if separator else "")
+        if benchmark.get("backend") == "inspect":
+            for variant in data.get("variants", []):
+                agent = variant.get("agent", {})
+                if agent.get("plugin") == "inspect":
+                    settings = agent.get("parameters", {})
+                    file, separator, name = settings.get("solver", "").partition("@")
+                    if file.endswith(".py"):
+                        settings["solver"] = str((path.parent / file).resolve()) + (separator + name if separator else "")
     return ExperimentConfig.model_validate(data)

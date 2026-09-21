@@ -28,7 +28,8 @@ class Framework:
         return runner.resume(self.store, experiment_id)
 
     def status(self, experiment_id):
-        return {"experiment": self.store.get("experiment", experiment_id), "trials": self.store.list("trial", experiment_id)}
+        return {"experiment": self.store.get("experiment", experiment_id), "trials": self.store.list("trial", experiment_id),
+                "native_runs": self.store.list("native_run", experiment_id)}
 
     def cancel(self, experiment_id):
         runner.cancel(self.store, experiment_id)

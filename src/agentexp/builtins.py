@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from copy import deepcopy
 from pathlib import Path
 
 from .contracts import AgentResult, Capabilities, Context, Score, TaskSpec
@@ -17,45 +18,12 @@ class DirectAgent:
         self.system_prompt = system_prompt
 
     async def run(self, context: Context) -> AgentResult:
-        messages = [{"role": "system", "content": self.system_prompt}, {"role": "user", "content": context.task.prompt}]
+        inputs = context.task.assets.get("messages")
+        if inputs is None:
+            inputs = [{"role": "user", "content": context.task.prompt}]
+        messages = [{"role": "system", "content": self.system_prompt}, *deepcopy(inputs)]
         output = await context.generate(messages)
         return AgentResult(output, dict(context.state))
-
-
-class ReActAgent:
-    """Portable, text-action ReAct. Each model call and action is fully observed."""
-    version = "1.0"
-    capabilities = DirectAgent.capabilities
-
-    def __init__(self, max_steps: int = 12):
-        if max_steps < 1:
-            raise ValueError("max_steps must be positive")
-        self.max_steps = max_steps
-
-    async def run(self, context: Context) -> AgentResult:
-        allowed = context.tools["allowed"]
-        messages = [{"role": "system", "content": 'Respond with one JSON object: {"action":"tool name","arguments":{...}} or {"final":"answer"}. Available actions: ' + json.dumps(allowed)}, {"role": "user", "content": context.task.prompt}]
-        observation = await context.environment.observe()
-        if observation:
-            messages.append({"role": "user", "content": "Initial observation: " + json.dumps(observation)})
-        for _ in range(self.max_steps):
-            output = await context.generate(messages)
-            messages.append({"role": "assistant", "content": output})
-            try:
-                decision = json.loads(output.strip().removeprefix("```json").removesuffix("```").strip())
-                if not isinstance(decision, dict):
-                    raise ValueError("response must be an object")
-                if "final" in decision and isinstance(decision["final"], str):
-                    return AgentResult(decision["final"], dict(context.state))
-                if not isinstance(decision.get("arguments", {}), dict):
-                    raise ValueError("arguments must be an object")
-                observation = await context.act(decision["action"], decision.get("arguments", {}))
-                feedback = json.dumps(observation, ensure_ascii=False)
-            except (ValueError, KeyError) as exc:
-                # Invalid decisions are part of Agent performance, not infra retries.
-                feedback = f"Action rejected: {exc}"
-            messages.append({"role": "user", "content": feedback})
-        raise RuntimeError("agent step limit reached without a final answer")
 
 
 class EmptyEnvironment:

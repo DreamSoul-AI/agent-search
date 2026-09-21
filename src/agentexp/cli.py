@@ -13,6 +13,10 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list")
     listing.add_argument("kind", choices=["agents", "benchmarks", "metrics"])
+    catalog = commands.add_parser("catalog", help="list benchmarks registered by an installed native backend")
+    catalog.add_argument("backend", choices=["inspect", "evalscope"])
+    catalog.add_argument("source", nargs="?", help="Inspect provider package or task directory")
+    catalog.add_argument("--python", help="Python executable of the isolated backend environment")
     for name in ("validate", "run", "plan"):
         command = commands.add_parser(name)
         command.add_argument("config")
@@ -35,10 +39,16 @@ def main(argv=None):
     daemon.add_argument("--once", action="store_true")
     args = parser.parse_args(argv)
     try:
-        framework = Framework(args.root)
         if args.command == "list":
-            result = sorted(discover(args.kind))
-        elif args.command in {"run", "plan", "validate"}:
+            print(json.dumps(sorted(discover(args.kind)), ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "catalog":
+            from .native import probe
+            result = probe({"benchmark": {"backend": args.backend, "python": args.python, "plugin": args.source}}, "catalog")
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        framework = Framework(args.root)
+        if args.command in {"run", "plan", "validate"}:
             result = getattr(framework, args.command)(args.config)
         elif args.command == "compare":
             result = framework.compare(args.experiment_a, args.experiment_b)
@@ -60,7 +70,7 @@ def main(argv=None):
             reports = framework.store.list("report", result["id"])
             displayed = {"experiment_id": result["id"], "status": result["status"], "report": reports[-1]["paths"] if reports else None}
         elif args.command == "validate":
-            displayed = {k: v for k, v in result.items() if k != "tasks"} | {"task_count": len(result["tasks"])}
+            displayed = {k: v for k, v in result.items() if k != "tasks"} | {"task_count": result.get("task_count", len(result["tasks"]))}
         elif args.command == "report":
             displayed = {k: result[k] for k in ("id", "experiment_id", "experiment_status", "counts", "paths")}
         print(json.dumps(displayed, ensure_ascii=False, indent=2, default=str))

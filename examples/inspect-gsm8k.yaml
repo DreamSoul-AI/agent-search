@@ -1,0 +1,17 @@
+schema_version: 1
+name: inspect-gsm8k
+benchmark:
+  backend: inspect
+  plugin: inspect_evals/gsm8k
+  python: ../.venv-inspect/Scripts/python.exe
+  parameters: {fewshot: 0}
+  options: {limit: 2}
+variants:
+  - id: upstream
+    agent: {plugin: native}
+shared:
+  model: {id: mockllm/model}
+execution:
+  repetitions: 1
+  concurrency: 1
+  timeout_seconds: 120

@@ -1,0 +1,19 @@
+schema_version: 1
+name: inspect-deepswe-1-1
+benchmark:
+  backend: inspect
+  plugin: inspect_harbor/datacurve_deep_swe_1_1
+  python: ../.venv-inspect/Scripts/python.exe
+  options: {limit: 1}
+variants:
+  - id: upstream-agent
+    agent: {plugin: native}
+shared:
+  model:
+    id: openai-api/local/local-model
+    base_url: http://127.0.0.1:8000/v1
+    api: chat_completions
+execution:
+  repetitions: 1
+  concurrency: 1
+  timeout_seconds: 1800

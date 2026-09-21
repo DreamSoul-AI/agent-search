@@ -7,6 +7,7 @@ import threading
 import time
 
 import psutil
+import pytest
 
 from agentexp.config import ExperimentConfig
 from agentexp import scheduling
@@ -154,3 +155,44 @@ def test_launch_failure_pauses_only_its_schedule_and_requires_resume(tmp_path, m
     assert len(calls) == 3
     assert calls[0] == calls[2]
     assert store.get("schedule", first["id"])["status"] == "active"
+
+
+@pytest.mark.parametrize(("run_status", "observed_samples", "trial_status", "should_pause"), [
+    ("error", 0, None, True),
+    ("error", 1, "error", False),
+    ("completed", 0, None, False),
+    ("error", 0, "completed", False),
+])
+def test_native_failure_before_samples_counts_toward_pause(
+    tmp_path, run_status, observed_samples, trial_status, should_pause,
+):
+    store = Store(tmp_path)
+    schedule = make_schedule(store)
+    threshold = schedule["config"]["schedule"]["pause_after_consecutive_infra_failures"]
+    # Keep the next trigger in the future: this tests final-outcome handling,
+    # independent of provider discovery or another native evaluation launch.
+    for index in range(threshold):
+        experiment_id = f"exp_native_{index}"
+        finished_at = time.time()
+        store.put("experiment", experiment_id, {
+            "id": experiment_id, "status": "finished_with_errors", "finished_at": finished_at,
+        })
+        store.put("native_run", f"run_{index}", {
+            "id": f"run_{index}", "status": run_status, "observed_samples": observed_samples,
+        }, experiment_id)
+        if trial_status is not None:
+            store.put("trial", f"trial_{index}", {
+                "id": f"trial_{index}", "status": trial_status,
+            }, experiment_id)
+        store.put("report", f"report_{index}", {
+            "id": f"report_{index}", "experiment_status": "finished_with_errors",
+            "created_at": finished_at + 1,
+        }, experiment_id)
+        store.update("schedule", schedule["id"], current_experiment=experiment_id)
+        scheduling.tick(store, now=schedule["next_at"] - 1, launch=False)
+        updated = store.get("schedule", schedule["id"])
+        assert updated["consecutive_infra_failures"] == (index + 1 if should_pause else 0)
+        assert updated["current_experiment"] is None
+        assert updated["status"] == ("paused" if should_pause and index + 1 == threshold else "active")
+    if should_pause:
+        assert updated["pause_reason"] == "consecutive infrastructure failures"

@@ -32,7 +32,7 @@ def _calls(evidence: dict) -> tuple[list[dict], int]:
 
 def _complete_execution(evidence: dict) -> bool:
     return bool(evidence.get("attempts")) and all(
-        attempt.get("finished_at") is not None and attempt.get("status") != "unknown"
+        (attempt.get("finished_at") is not None or attempt.get("native_result_confirmed")) and attempt.get("status") != "unknown"
         for attempt in evidence.get("attempts", [])
     )
 
@@ -176,6 +176,11 @@ class Runtime:
     spec = MetricSpec("runtime", "1.0", frozenset({"runtime"}), "seconds", aggregation="mean")
 
     def compute(self, evidence: dict) -> dict:
+        native = [a for a in evidence.get("attempts", []) if a.get("native_run_id")]
+        if native and all(_number(a.get("runtime_seconds")) for a in native):
+            duration = sum(a["runtime_seconds"] for a in native)
+            return {"value": duration, "status": "available" if _complete_execution(evidence) else "partial",
+                    "attempt_seconds": duration, "scope": "upstream-reported sample durations; excludes queue and unreported phases"}
         attempts = [a for a in evidence.get("attempts", []) if _number(a.get("started_at"))]
         if not attempts:
             return {"value": None, "status": "unavailable", "reason": "Trial has not started."}
@@ -196,6 +201,10 @@ class HumanIntervention:
     def compute(self, evidence: dict) -> dict:
         if not evidence.get("attempts"):
             return {"value": None, "status": "unavailable", "reason": "Trial has not started."}
+        if (evidence.get("config", {}).get("benchmark", {}).get("backend", "plugin") != "plugin"
+                and "human_intervention" not in evidence.get("capabilities", {}).get("evidence", [])):
+            return {"value": None, "status": "unavailable", "assisted": False,
+                    "reason": "The native evaluator did not expose human-intervention evidence; absence of events is not a measured zero."}
         requests: dict[str, dict] = {}
         responses: dict[str, dict] = {}
         request_statuses: dict[str, str] = {}

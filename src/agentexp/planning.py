@@ -29,6 +29,9 @@ def framework_source():
 
 
 async def validate(config: ExperimentConfig) -> dict:
+    if config.benchmark.backend != "plugin":
+        from .native import validate as validate_native
+        return validate_native(config)
     errors, warnings, agents, versions = [], [], {}, {}
     benchmark = create("benchmarks", config.benchmark)
     tasks = await benchmark.tasks(config.benchmark.split)
@@ -108,6 +111,9 @@ async def validate(config: ExperimentConfig) -> dict:
 
 
 async def plan(store: Store, config: ExperimentConfig) -> dict:
+    if config.benchmark.backend != "plugin":
+        from .native import plan as plan_native
+        return plan_native(store, config)
     checked = await validate(config)
     if checked["errors"]:
         raise ValueError("Experiment cannot run:\n" + "\n".join(checked["errors"]))
