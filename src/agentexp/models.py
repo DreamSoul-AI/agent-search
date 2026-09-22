@@ -66,11 +66,22 @@ def recover_services(run_dir: Path):
             atomic_json(path, record)
 
 
-def local_server() -> str:
-    executable = os.environ.get("AGENTEXP_LLAMA_SERVER") or shutil.which("llama-server")
+def local_server(server_path: str | None = None) -> str:
+    executable = server_path or os.environ.get("AGENTEXP_LLAMA_SERVER") or os.environ.get("DREAMARK_LLAMA_SERVER_BIN") or shutil.which("llama-server")
     if not executable or not Path(executable).is_file():
         raise ConfigurationError("Set AGENTEXP_LLAMA_SERVER to an installed llama-server executable")
     return str(Path(executable).resolve())
+
+
+def server_arguments(model: ModelConfig, executable: str) -> list[str]:
+    from .llama_options import option_arguments
+    options = {"cache-reuse": 0, "parallel": 1, "warmup": False, **model.runtime_options}
+    arguments = [executable, "--model", model.model_path, "--alias", model.model_name,
+                 "--n-gpu-layers", str(model.n_gpu_layers), "--ctx-size", str(model.context_size),
+                 "--port", str(model.port), "--host", "127.0.0.1", *option_arguments(options)]
+    if model.mmproj_path:
+        arguments.extend(["--mmproj", model.mmproj_path])
+    return arguments
 
 
 class ModelService:
@@ -98,11 +109,10 @@ class ModelService:
         if model.type != "llama_cpp":
             self.close()
             return model.base_url, None
-        executable = local_server()
-        arguments = [executable, "--model", model.model_path, "--alias", model.model_name,
-                     "--n-gpu-layers", str(model.n_gpu_layers), "--ctx-size", str(model.context_size),
-                     "--port", str(model.port), "--host", "127.0.0.1", "--cache-reuse", "0", "--parallel", "1", "--no-warmup"]
-        key = digest({"args": arguments, "weight": weight_hash, "server": file_hash(executable)})
+        executable = local_server(model.server_path)
+        arguments = server_arguments(model, executable)
+        key = digest({"args": arguments, "weight": weight_hash, "server": file_hash(executable),
+                      "mmproj": file_hash(model.mmproj_path) if model.mmproj_path else None})
         # Restart between variants: a portable, reproducible cold-start policy.
         # Reuse is an optional optimization, not required for experiment correctness.
         self.close()
@@ -126,7 +136,8 @@ class ModelService:
         self.record = {"pid": self.process.pid, "created_at": psutil.Process(self.process.pid).create_time(),
                        "started_at": started, "stopped_at": None, "configuration_hash": key,
                        "server_sha256": file_hash(executable), "arguments": arguments, "load_seconds": None,
-                       "cache_policy": "fresh process per variant; cache_prompt=false on every request; no warmup"}
+                       "cache_policy": {"process": "fresh per variant", "cache_prompt": model.cache_prompt,
+                                        "warmup": model.runtime_options.get("warmup", False)}}
         self.record_path = folder / f"{identifier}.json"
         atomic_json(self.record_path, self.record)
         self.url = f"http://127.0.0.1:{model.port}"
@@ -144,7 +155,7 @@ class ModelService:
             if model.model_name not in [m.get("id") for m in identities.get("data", [])]:
                 raise ModelServiceError("llama-server model identity differs from the requested alias")
             actual_context = self.record["properties"].get("default_generation_settings", {}).get("n_ctx")
-            if actual_context != model.context_size:
+            if actual_context != model.context_size // model.runtime_options.get("parallel", 1):
                 raise ModelServiceError("llama-server context size could not be verified against the manifest")
             self.record["models"] = identities
             self.record["load_seconds"] = time.time() - started

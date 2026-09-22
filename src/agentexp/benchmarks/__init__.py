@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import copy
+import base64
+import mimetypes
 from pathlib import Path
 
 from inspect_ai import Task, task
 from inspect_ai.dataset import MemoryDataset, Sample, json_dataset
 from inspect_ai.scorer import exact
 
-from .config import ConfigurationError, load_entry
-from .solvers import agent_solver, attach_cleanup, tool_spec
-from .storage import digest, read_json
+from ..config import ConfigurationError, load_entry
+from ..solvers import agent_solver, attach_cleanup, tool_spec
+from ..storage import digest, read_json
 
 
 def use_frozen_dataset(task: Task, frozen_data: dict | None):
@@ -59,6 +61,19 @@ def json_task(params: dict, agent: str, agent_params: dict, tools: dict, frozen_
         dataset = MemoryDataset([Sample.model_validate(s) for s in frozen["samples"]], name=frozen["name"])
     else:
         dataset = json_dataset(params["path"])
+        # Embed local images before freezing the dataset. A later file edit must
+        # not change a resumed VLM experiment's input.
+        for sample in dataset:
+            if isinstance(sample.input, list):
+                for message in sample.input:
+                    if isinstance(message.content, list):
+                        for content in message.content:
+                            if content.type == "image" and not content.image.startswith(("data:", "http://", "https://")):
+                                image = (Path(params["path"]).parent / content.image).resolve()
+                                mime = mimetypes.guess_type(image.name)[0]
+                                if not mime or not mime.startswith("image/"):
+                                    raise ConfigurationError(f"Unknown image format: {image}")
+                                content.image = f"data:{mime};base64," + base64.b64encode(image.read_bytes()).decode("ascii")
     base = Task(dataset=dataset, scorer=exact(), name="json_task", version=params.get("version", "1"))
     return bind_task(base, agent=agent, agent_params=agent_params, tools=tools,
                      frozen_data=frozen_data, runtime=runtime, metric_semantics={"mean": {"unit": "ratio", "direction": "maximize"}, "stderr": {"unit": "ratio", "direction": "minimize"}})
@@ -80,7 +95,8 @@ def gsm8k(params: dict, agent: str, agent_params: dict, tools: dict, frozen_data
         base = Task(dataset=MemoryDataset([Sample.model_validate(s) for s in frozen["samples"]]),
                     setup=[create_registry_object("solver", s["name"], s["params"]) for s in restore["setup"]],
                     scorer=create_registry_object("scorer", restore["scorer"]["name"], restore["scorer"]["params"]),
-                    version=restore["version"], metadata={**restore["metadata"], "agentexp_restore": restore})
+                    version=restore["version"], metadata={**restore["metadata"], "agentexp_restore": restore},
+                    **restore.get("limits", {}))
         return bind_task(base, agent=agent, agent_params=agent_params, tools=tools, frozen_data=frozen_data, runtime=runtime,
                          metric_semantics={"accuracy": {"unit": "ratio", "direction": "maximize"}, "stderr": {"unit": "ratio", "direction": "minimize"}})
     base = official(**params)
@@ -97,6 +113,7 @@ def gsm8k(params: dict, agent: str, agent_params: dict, tools: dict, frozen_data
     base.metadata = {**(base.metadata or {}), "prompt_protocol": [
         {"name": registry_info(step).name, "params": registry_params(step)} for step in steps[:-1]]}
     base.metadata["agentexp_restore"] = {"setup": copy.deepcopy(base.metadata["prompt_protocol"]),
+        "limits": {key: getattr(base, key) for key in ("time_limit", "turn_limit", "token_limit")},
         "version": base.version, "metadata": copy.deepcopy(base.metadata),
         "scorer": {"name": registry_info(base.scorer[0]).name, "params": registry_params(base.scorer[0])}}
     return bind_task(base, agent=agent, agent_params=agent_params, tools=tools,
@@ -121,6 +138,21 @@ def build_benchmark(benchmark, variant, *, frozen_data=None, runtime=None):
         if "docker" in sandbox_type and not shutil.which("docker"):
             raise ConfigurationError("Docker is required by this benchmark")
     return task
+
+
+def apply_execution_limits(task: Task, execution):
+    """Experiment caps can tighten, but never remove a benchmark's limits."""
+    caps = {"time_limit": execution.timeout_seconds_per_task,
+            "turn_limit": execution.max_turns_per_task,
+            "token_limit": execution.budget.max_tokens_per_task}
+    declared = {key: getattr(task, key) for key in caps}
+    effective = {}
+    for key, cap in caps.items():
+        values = [v for v in (declared[key], cap) if v is not None]
+        effective[key] = min(values) if values else None
+        setattr(task, key, effective[key])
+    task.metadata["agentexp"]["execution_limits"] = {
+        "benchmark": declared, "experiment": caps, "effective": effective}
 
 
 def scorer_spec(task: Task, selected):

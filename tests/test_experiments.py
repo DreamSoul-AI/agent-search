@@ -147,11 +147,16 @@ def test_runtime_coverage_cannot_be_assumed_from_capabilities(make_manifest):
     assert "unverified_runtime_model" in comparison["condition_differences"]
 
 
-def test_process_restart_reuses_completed_samples(make_manifest, endpoint):
+@pytest.mark.parametrize("transport", ["openai_compatible", "litellm"])
+def test_process_restart_reuses_completed_samples(make_manifest, endpoint, monkeypatch, transport):
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    monkeypatch.setenv("TEST_LITELLM_KEY", "fixture-key")
     url, requests = endpoint
     path, config = make_manifest(agent="agentexp.solvers.react:create_agent", base_url=url, repetitions=1,
         samples=[{"id": "one", "input": "answer", "target": "42"}, {"id": "two", "input": "wait_once", "target": "42"}])
     config["execution"]["concurrency"] = 1
+    if transport == "litellm":
+        config["variants"][0]["model"].update(type="litellm", model_name="openai/test-model", api_key_env="TEST_LITELLM_KEY")
     rewrite(path, config)
     process = subprocess.Popen([sys.executable, "-X", "utf8", "-m", "agentexp", "run", str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:

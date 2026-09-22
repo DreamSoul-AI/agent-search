@@ -1,6 +1,6 @@
 # 实现与验证记录
 
-环境：Windows，Python 3.13.12，UTF-8 模式；Inspect AI 0.3.266，Inspect Evals 0.21.0。完整依赖组合保存在 `constraints-windows-py313.txt`。
+环境：Windows，Python 3.13.12，UTF-8 模式；Inspect AI 0.3.258、Inspect Evals 0.19.0、OpenAI SDK 2.54.0、LiteLLM 1.95.0。完整依赖组合保存在 `constraints-windows-py313.txt`。该组合同时满足 LiteLLM 的 OpenAI SDK `<3` 约束及 Windows 安装要求；没有修改第三方依赖或跳过依赖检查。
 
 ## 已验证
 
@@ -9,10 +9,10 @@
 ```powershell
 agent_benchmark/.venv/Scripts/python.exe -X utf8 -m pytest agent_benchmark/tests -q
 agent_benchmark/.venv/Scripts/python.exe -m pip check
-agent_benchmark/.venv/Scripts/python.exe -X utf8 -m agentexp validate agent_benchmark/configs/example_experiment.yaml
+agent_benchmark/.venv/Scripts/python.exe -X utf8 -m agentexp validate agent_benchmark/configs/experiments/arithmetic_pilot.yaml
 ```
 
-27 项测试通过，覆盖：
+73 项框架测试通过，主环境和独立 Pier 环境的 `pip check` 均通过。覆盖：
 
 - 原生 Inspect 驱动 ReAct、HTTP Chat Completions 请求、真实 arithmetic 工具执行、多变体和多 epoch；参数一致性、轨迹及 Token 计量。
 - 每轮独立 Agent 状态、产物导出、评分后工作区清理。
@@ -26,13 +26,131 @@ agent_benchmark/.venv/Scripts/python.exe -X utf8 -m agentexp validate agent_benc
 - 无需重新执行 Agent 的独立报告重建，报告版本不覆盖。
 - 跨进程锁、调度恢复优先、恢复次数上限、取消后停止自动执行、已结束错误实验与下一次新实验的区分。
 - 托管服务冷启动、模型属性核验、变体间重启、只清理自有进程和 PID 复用保护。
+- LLM/VLM 目录筛选、本地/云端配置映射、实验覆盖、Qwen MTP/KV/线程/预热选项、非法启动参数拒绝。
+- 视觉投影文件自动定位与指纹变化检查；图片在冻结数据中的保留，以及文本模型拒绝图片输入。
+- 真实 LiteLLM SDK 与本地 HTTP 服务的非流式/流式图片和工具往返；归一化 usage 留存、SDK 估算用量与报告计量分离。
+- LiteLLM 运行在新进程中的中断恢复，以及服务商思考签名随消息序列化后继续保留。
+
+## 本地模型实测（2026-09-22）
+
+机器：NVIDIA GeForce RTX 5070 Ti，16,303 MiB 显存。程序：`C:\dev\llama-cpp-b10621-cuda13\llama-server.exe`，服务报告版本 `b10621-c1d0e7a00`。
+
+Qwen3.8 使用目录中的 64K 上下文、Flash Attention、q4_0 KV、MTP（最多草拟 2 个 token）、20 线程、512 batch 与预热配置。最终版本的 ReAct 两道算术题均通过，完成真实模型与工具调用，共记录 1,464 Token；流式请求显式要求 usage。证据：`eval_results/20260922T034911-794823eddd`，对应服务已关闭。
+
+另外顺序启动两套独立服务：一套由评测框架管理，另一套使用下三层已生成的 `router_models.ini` 中的 Qwen 配置与同一二进制。两者均为自有进程，没有连接或终止产品服务。对照输入为一段中文解释和一个 Python 函数生成，固定 temperature=0、seed=20260922、最大输出 128、cache_prompt=false。
+
+| 验证项 | 评测托管服务 | 下三层配置的独立路由服务 |
+|---|---:|---:|
+| 聊天模板 / 默认生成参数 | 与参照一致 | 参照 |
+| 两个输入的输出 | 均与参照一致 | 参照 |
+| 请求 1 生成速度（token/s） | 58.45 | 58.92 |
+| 请求 2 生成速度（token/s） | 84.60 | 85.37 |
+| 请求 1 MTP 接受草拟 token | 47 / 90 | 47 / 90 |
+| 请求 2 MTP 接受草拟 token | 40 / 40 | 40 / 40 |
+| 加载后整卡显存用量（MiB） | 15,436 | 15,436 |
+
+速度来自服务器返回的 `timings`；显存为 nvidia-smi 的整卡采样值，包含系统其他占用，不是进程峰值。运行前后整卡用量均为 1,753 MiB。两题仅用于配置与基本行为验收，不代表统计显著的性能比较或全 Benchmark 成绩。
+
+原始对照证据：`eval_results/runtime-comparison/20260922T034305-3f29d88ec7/comparison.json`，包含请求、响应、timings、属性和显存采样；旁边保存参照 preset 和服务日志。
+
+本地 VLM 使用已下载的 `Qwen3.6-35B-A3B-UD-Q4_K_M` 及自动定位的 `mmproj-F16.gguf`。图片经冻结数据传入，模型正确回答“白色”，运行记录 40 Token，完成后服务已关闭。证据：`eval_results/20260922T034446-1d335973ed`。
+
+## Lifelong 与 DeepSWE 接入实测（2026-09-22）
+
+共享模型、Agent、Benchmark 注册配置和实验矩阵已通过展开、相对路径、覆盖优先级及非法组合测试；旧内联清单和原工厂导入路径保留。Lifelong 自动测试直接加载应用内核，验证真实认知工具、模型调用、缓存 Token 计量、协议错误恢复、人工介入策略以及正常 / 预算终止时的清理。产品原有 `test_lifelong_react_mode.py` 的 21 项回归通过。
+
+本机真实 `LifelongRuntime` / `ReactSession` 使用 Qwen3.8-27B-UD-IQ3_S 完成两道算术题，均正确，无超时或预算终止，共 9,265 Token。证据：`eval_results/20260922T050634-d804828b96`。
+
+DeepSWE 数据固定在 `0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea`，使用独立环境的官方 `datacurve-pier==0.3.1`、真实 Docker 环境和独立 verifier。已完成：
+
+- 环境验收：干净仓库的官方结果为 reward 0，F2P 0/20、P2P 3/3，无基础设施异常。证据：`eval_results/deepswe-environment-1d85c4cb`。这是评分链路检查，不是 Agent 成绩。
+- 取消验收：真实容器内执行 `sleep 60` 时关闭客户端，worker 退出码 0，对应容器清理完成。证据：`eval_results/ab-cancel-e3a397c9497a`。
+- 真实 Agent 小样本：运行 `coding_pilot.yaml` 的 `abs-module-cache-flags`，官方 reward 0，F2P 0/20、P2P 3/3。样本因 100 万 Token 预算终止；实际计量 1,001,293 Token（输入 105,522、缓存读取 881,046、输出 14,725），当前调用结算后检查预算，因而允许该调用越过阈值。Agent 执行约 447.8 秒，样本总耗时约 486.6 秒，无模型 / 基础设施错误，无人工介入，清理正常。报告正确区分得分 0 与预算终止，不把命令退出码 0 当作任务成功。
+
+真实编码证据：`eval_results/20260922T050917-7257d473c7`；[标准报告](eval_results/20260922T050917-7257d473c7/reports/20260922T051738-356f482d4e/report.md)包含逐题状态和轨迹引用，`artifacts/ab-*/` 保存官方补丁、验证结果与日志。运行结束后检查未残留本次 `ab-*` 容器或 llama-server 进程。该样本验证了执行、计量、预算、官方评分与报告链路，未证明 Agent 已解决此任务，也不能据此比较 Lifelong 与普通 ReAct 的能力。
+
+接入过程中发现的早期失败保留在原运行目录：算术旧运行因模型取消桥接错误而超时，修正后得到上述两题通过结果；首次编码运行的官方脚本因 Windows CRLF 转换无法执行，未得到有效得分。下载目录已恢复官方 Git blob 的 LF 内容，准备阶段新增校验，安装命令固定 `core.autocrlf=false`；没有修改官方任务或评分逻辑。
+
+## 配置与预算整理（2026-09-22）
+
+日常入口统一为共享注册配置和 `configs/experiments/`；重复的本地 Qwen、云端内联实验示例已删除，旧格式示例移至 `configs/compat/`，相对路径同步修正。原工厂入口及内联清单格式继续兼容。`coding_pilot.yaml` 仍保留原验收预算并注明用途，没有为了已知失败样本放大预算。
+
+`execution` 可整体省略；默认并发 1、重复 1、请求重试 2、请求超时 120 秒。时间、模型生成次数及 Token 上限独立可选，省略或 `null` 不增加实验额外限制；正整数校验保留。Inspect Task 自身限制不会被宽松实验值覆盖，两者取更严格者，原值及有效值进入冻结协议。DeepSWE 每题的 Agent / verifier 官方时限保留；Agent 阶段增加匹配的 Inspect 时间作用域，使官方时限到达后 Agent 能退出并进入评分。官方 Agent 超时与基础设施错误分开，只有成功产出的官方 reward 才能计分。
+
+完整回归 73 项通过，新增覆盖省略 / 空 execution、显式 null、单独 Token 上限、默认值冻结与报告、已结束运行恢复、非法预算，以及 Benchmark 更严格限制和官方 Agent 超时。新矩阵编码清单与迁移后的兼容示例均通过 CLI validate。此轮未修改产品代码或依赖版本；前次产品 21 项回归结果仍保留为前次验证，不冒充本轮重跑。
+
+原临时验证代码整理为 `scripts/compare_local_runtime.py`、`scripts/verify_vlm.py`、`scripts/verify_deepswe.py`，从传入实验读取配置，取消固定机器/模型/任务路径；DeepSWE 的环境验证和取消验证合并为两个模式。CLI 入口检查通过。整理后的 DeepSWE 环境验证使用真实 Docker、`agent_timeout=null`，官方 reward 0、F2P 0/20、P2P 3/3，无基础设施异常，worker 退出码 0。证据：`eval_results/ab-check-be7eaea5813a`。VLM 与双服务对照脚本本轮仅检查入口和代码，未重复模型性能实测。
+
+整理后的取消模式在确认真实容器命令已启动后关闭客户端，worker 退出码 0；证据：`eval_results/ab-check-3a4f190c0563`。两次检查的容器均已清理。已清理 `.test-tmp/`、框架 pytest 缓存及源码/测试的 Python 缓存，共 11 个目录；临时目录内的 399 个 pytest 符号链接先核对为内部链接后单独移除。两个 Python 环境、DeepSWE 数据、安装元数据与全部实验结果保留。
+
+## DeepSWE 失败轨迹分析
+
+分析对象为既有 `eval_results/20260922T050917-7257d473c7`，未重跑、替换官方任务或修改评分规则。结论来自解析附件后的 Inspect 原生日志、Lifelong SQLite 状态与官方补丁：
+
+| 观察项 | 证据与结论 |
+|---|---|
+| 模型调用 | 49 次：46 次行动调用、3 次独立 think；没有压缩调用。最后一次行动请求计量后达到预算，其工具没有执行。 |
+| 工具执行 | 49 次真实 bash、3 次原生 think；没有 finish_task、人工介入或 Git 提交。 |
+| 代码修改 | 已修改 `object/environment.go`、`evaluator/evaluator.go`，新增 `evaluator/module.go`；最后的 git status 仍显示未提交。 |
+| 构建情况 | 修改后的 `go build ./evaluator/` 明确报告类型不匹配及未定义符号；未观察到 `go test` 命令。`go build ./...` 另有 js 平台构建错误。 |
+| shell 返回值 | Agent 使用 `go build ... \| head`，流水线返回 0，但 stdout 中保留编译错误。不能把工具返回 0 当作编译通过。适配器未隐去错误文本，也未擅自改变官方 shell 行为。 |
+| 首次 think | 输出 8,192 Token，触及单次输出上限；原生内核记录 `discarded / truncated output`，未作为可用工作笔记。 |
+| 后两次 think | 分别输出 75、50 Token，内容为工具调用样式文本；该阶段按原生内核使用空工具集，文本未作为 bash 执行。内核将它们记录为可用笔记，值得后续独立评估响应质量。 |
+| 官方补丁 | `model.patch` 为 0 字节。官方 collect hook 提取 base commit 到 HEAD 的差异，未提交的工作区改动未进入补丁。官方 F2P 0/20 与 P2P 3/3 和空补丁一致。 |
+
+总计 1,001,293 Token，其中缓存读取 881,046、其他输入 105,522、输出 14,725。行动调用累计 914,893 Token，think 累计 86,400 Token。因此主要计量来自多轮行动时反复读取的上下文，不能将其解释为百万 Token 的新增输出，或全部消耗于思考。轨迹中有多次重复的源码读取和 git 状态检查，但单次运行不足以判定它们都无必要。
+
+本次直接失败过程是：实现尚未编译通过且未提交时达到实验 Token 上限，最终官方验证收到空补丁。没有证据支持“只需提高预算就一定通过”；首次思考被截断、后续思考产生工具格式文本，也不能仅据此归因于框架桥接。模型调用、工具反馈和原生 think 处理路径与日志吻合，本轮没有为这道题修改 Agent 内核、自动提交未完成改动或绕过官方收集协议。下一次性能实验应先确定统一预算和比较条件，再选择多道题，不能将这道已分析样本作为无偏结论。
+
+## 命令超时与 Lifelong 错误恢复（2026-09-22）
+
+先在官方 `abs-module-cache-flags` 容器复现旧行为：`sleep 20 | cat` 设置 2 秒超时，实际 20.44 秒后才返回 Pier 的超时异常。证据：`eval_results/ab-baseline-d9ca8df7238e/check.json`。仅终止宿主 Docker CLI 没有及时停止容器里的命令。
+
+修复范围限定在评测框架：命令在容器内独立进程组执行，超时先 TERM、最多 2 秒后 KILL，保留部分输出；传输层有独立截止时间。普通命令超时、非零退出转为 Inspect `ToolError`；Lifelong 桥接同时读取 `error.message`，避免只传递错误标记却丢失正文。基础设施失败、取消和样本预算仍保留原有终止路径。新增终端阶段及等待进度，可通过 `--quiet` 关闭；产品代码、实验预算和官方评分未在本轮修改。
+
+- 真实容器强制终止：父进程及流水线子进程忽略 TERM，2 秒时限下约 4.53 秒返回（容器内 4.03 秒，含 2 秒终止宽限）；两者 PID 均已不存在，延迟写入的标记未出现，后续命令成功。还验证了 stderr、中文输出截断、普通退出 124 与实际超时的区分，以及正常重定向后台进程可以跨调用存活。证据：`eval_results/ab-check-ac34c2272297/check.json`。
+- 真实取消：确认容器命令已启动后关闭客户端，worker 退出 0，容器清理完成。证据：`eval_results/ab-check-4ba411cd366b/check.json`。
+- 真实 Lifelong 内核 + 真实 Pier/Docker + 官方评分：用本地可控 HTTP 模型响应驱动“超时命令 → 后续命令 → finish_task”，断言下一次模型请求确实收到超时正文和部分输出；1 秒命令时限约 1.5 秒返回，下一条命令正常完成，样本无错误、清理正常。官方 reward 0 是未修改仓库的预期结果，不是 Qwen 能力评测。证据：`eval_results/20260922T071012-1aa68b5a4b`，含 Inspect 日志、Lifelong SQLite、官方评分和报告。
+
+最终完整回归 83 项通过，1 项 Docker 集成测试默认跳过；另行启用后的 3 项错误恢复测试与 1 项真实 Docker 集成测试全部通过。新增回归覆盖工具失败分类、错误正文传递、基础设施失败终止、传输截止及 pending 清理、取消和进度开关。显式设置 `AGENTEXP_TEST_DOCKER=1` 后运行 `tests/test_lifelong_adapter.py -k real_deepswe` 可重跑容器集成检查。早期验收曾遇到镜像仓库 EOF，重试成功；没有为网络失败更改镜像或评分协议。本轮不重跑长时间 Qwen 编码实验，不把链路验收解释为解题能力提高。
+
+## Terminal-Bench 2.1 接入（2026-09-22）
+
+官方仓库固定为 `7131e4375048a0e408a8fb404b5f499d726b695b`，本地包含 89 题，原文件无修改。`terminal_bench_2_1` 注册完整题集；`terminal_pilot.yaml` 选择 Git 恢复、证书配置、日志分析三题，`terminal_full.yaml` 不筛选任务。两者共用模型与 Agent 注册配置，每题沿用官方执行/验证时限，不额外增加轮次或 Token 上限。
+
+运行采用独立 `.harbor-venv` 中的官方 Harbor 0.23.0，完整环境版本记录于 `constraints-terminal-bench-windows-py313.txt`。Inspect 仍执行 Agent 并统一记录模型请求与工具事件，Harbor 负责官方容器及评分；原 DeepSWE 保留独立 Pier 0.3.1。两者共用 `_sandbox/` 下的传输、命令监督和工作进程循环，DeepSWE 的工厂及客户端导入入口保持兼容。Terminal-Bench 按环境状态评分，不要求通用 Git 提交；Lifelong 接收各基准的提交要求，产品内核未修改。
+
+首次回归 91 项通过，默认跳过 2 项需 Docker 的集成测试；单独启用后两项均通过：
+
+- DeepSWE：`eval_results/20260922T075208-d1ca91441b`，真实 Lifelong 内核、真实 Pier/Docker、可控模型响应。超时错误正文可返回模型，后续命令成功，官方 reward 0，清理正常。
+- Terminal-Bench：`eval_results/20260922T075310-b6b8424f58`，使用 `openssl-selfsigned-cert` 官方镜像及测试。1 秒超时约 1.5 秒返回，Agent 随后继续执行并提交；未创建证书，官方 reward 0.0 符合预期。评分约 41 秒，样本无错误、清理正常。
+
+上述可控模型测试验证接入链路，不代表 Qwen 解题成绩。全量清单通过 CLI validate，但尚未逐题验收 89 个容器与运行依赖。显式设置 `AGENTEXP_TEST_DOCKER=1` 后，可用 `tests/test_lifelong_adapter.py -k real_sandbox` 重跑两项容器集成检查；其中 DeepSWE 用例替代上文历史命令中的 `real_deepswe`。
+
+真实 Lifelong + 本地 Qwen3.8-27B-UD-IQ3_S 的三题试跑已于 16:03（北京时间）结束，运行成功退出，三个样本均无错误，官方 reward 均为 1.0：
+
+| 任务 | 官方 reward | 样本总耗时（含环境与评分） |
+|---|---:|---:|
+| `fix-git` | 1.0 | 99.416 秒 |
+| `openssl-selfsigned-cert` | 1.0 | 173.200 秒 |
+| `log-summary-date-ranges` | 1.0 | 158.861 秒 |
+
+证据：`eval_results/20260922T075618-66b1a2462f`；[标准报告](eval_results/20260922T075618-66b1a2462f/reports/20260922T080340-b5c1aed590/report.md)。保存了 Inspect 轨迹、Lifelong SQLite、官方验证结果及环境日志。三题属于有意选择的接入验证子集，不能将 3/3 解释为全量通过率，也不能据此证明 Lifelong 相对普通 ReAct 的优势。按用户选择，验证完成后使用 `terminal_full.yaml` 启动独立的全量实验，三题成绩不替代全量实验中的对应题目。
+
+首次全量尝试 `eval_results/20260922T080451-2904e8676c` 暴露了裸 Ubuntu 镜像没有 Python 的兼容性缺口：`adaptive-rejection-sampler` 在环境准备阶段报错，没有官方得分。为修复该问题主动停止了这次运行，停止时残留的本次任务容器已清理，原日志保留，不作为完整实验成绩。Terminal-Bench 现在在 Harbor 的 Agent 准备阶段按需安装带标准库的 `python3`，已有 Python 的镜像和 DeepSWE 不走安装路径，安装记录保留在 trial 产物中。先前只安装 `python3-minimal` 的检查未通过，证据保留于 `eval_results/20260922T081442-9507404a41`。
+
+补充兼容性测试后，完整回归为 91 项通过、3 项 Docker 测试默认跳过。另行启用的 DeepSWE 与原有 Python 镜像检查再次通过，证据分别为 `eval_results/20260922T081243-1b854c7670`、`eval_results/20260922T081336-cd141ebe0d`。这两项仍使用可控模型，不是 Qwen 性能实验。
+
+裸 Ubuntu 原题的完整检查也已通过：`eval_results/20260922T081644-557724b38f`。准备阶段约 63.8 秒，实际安装 Python 3.12.3；1 秒命令时限约 1.5 秒返回，后续命令成功，官方评分约 76.6 秒，未提交解答时 reward 0.0，无样本错误，清理正常。新增测试断言安装成功并保存版本日志，三种环境的 Docker 集成检查均已通过。
+
+修复后于北京时间 16:19 启动新的真实 Lifelong + Qwen 全量实验：`eval_results/20260922T081959-31bfcfe90c`。冻结数据确认 89 题、并发 1、每题 1 次；此处记录的是启动情况，不表示全量完成，最终成绩应读取该运行生成的报告。
 
 ## 验证边界
 
-HTTP 测试使用本地可控服务，验证实际传输、Inspect 调度、工具和计量，不调用收费模型。GSM8K 使用官方任务实现与小型内存数据，验证协议，未下载或评测官方全量数据。托管模型生命周期使用可控进程替身，未验证实际 GGUF 推理、GPU 卸载、显存占用或特定 llama.cpp 二进制构建。
+云端 HTTP 测试使用本地可控服务和真实 LiteLLM SDK，验证实际传输、Inspect 调度、工具和计量；尚未调用收费服务商模型，因此不宣称完成全部云端模型的实际服务验收。GSM8K 使用官方任务实现与小型内存数据，验证协议，未下载或评测官方全量数据。托管生命周期自动测试使用可控进程替身，真实 GGUF 验收范围以上述两种本地模型为限。
 
-真实 Lifelong Agent、其他 Benchmark、Docker / 外部进程桥接须完成各自的小样本接入验收。当前未侵入现有 Agent，也未将其简单包装后宣称已经完成接入。首次运行使用独立任务状态协议，不包含跨任务学习、记忆连续性 Benchmark 或显著性检验。
+Lifelong 接入在应用内核增加可选的工具注册、环境描述及认知状态环境操作工具名注入，默认调用方式保持不变；修正工作区已有两份工具 YAML 的格式问题。当前 Lifelong 适配仅验证 Windows 宿主上的文本任务。每题使用独立任务状态，不包含跨任务学习、记忆连续性 Benchmark 或显著性检验。其他 Benchmark、更多模型及全量 DeepSWE 仍需各自验收。
 
-Windows 调度 XML 是部署模板，未在用户系统中注册周期任务。可协作异步取消已通过超时路径验证；系统级 Ctrl+C、关机与第三方子进程取消行为仍需在具体部署组合中验证。
+Windows 调度 XML 是部署模板，未在用户系统中注册周期任务。可协作异步取消已通过超时路径和上述真实 Pier 容器命令验证；系统级 Ctrl+C、关机及强制终止 Pier 后的资源恢复仍需在具体部署组合中验证。
 
-Inspect Evals 依赖导入时有一条 Pydantic 弃用警告，不影响上述测试；没有修改第三方库以隐藏警告。
+Inspect Evals 和 LiteLLM 有 Pydantic 弃用警告，不影响上述测试；没有修改第三方库以隐藏警告。旧实验的恢复仍要求其原始框架及依赖版本；本次依赖组合变化不会绕过该检查。

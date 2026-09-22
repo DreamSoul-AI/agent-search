@@ -26,22 +26,41 @@ class StrictModel(BaseModel):
 
 
 class ModelConfig(StrictModel):
-    type: Literal["llama_cpp", "openai_compatible"]
+    type: Literal["llama_cpp", "openai_compatible", "litellm"]
     model_name: str = Field(min_length=1)
     model_path: str | None = None
     n_gpu_layers: Annotated[int, Field(strict=True, ge=-1)] = -1
     context_size: Positive = 4096
+    context_window: Positive | None = None
     port: Annotated[int, Field(strict=True, ge=1, le=65535)] = 8080
     base_url: str | None = None
     api_key_env: str | None = None
+    server_path: str | None = None
+    mmproj_path: str | None = None
+    modalities: list[Literal["text", "image"]] = Field(default_factory=lambda: ["text"])
+    runtime_options: dict[str, Any] = Field(default_factory=dict)
+    cache_prompt: bool = False
+    stream: bool = False
+    request_timeout_seconds: Annotated[float, Field(gt=0)] | None = None
+    catalog_source: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def endpoint(self):
         if self.type == "llama_cpp":
             if not self.model_path or self.base_url:
                 raise ValueError("llama_cpp requires model_path and does not accept base_url")
-        elif not self.base_url or self.model_path:
+            from .llama_options import validate_options
+            validate_options(self.runtime_options)
+            if "image" in self.modalities and not self.mmproj_path:
+                raise ValueError("Local VLM requires mmproj_path")
+        elif self.model_path or self.mmproj_path or self.server_path or self.runtime_options:
+            raise ValueError("Remote models cannot have local model files or runtime options")
+        elif self.type == "openai_compatible" and not self.base_url:
             raise ValueError("openai_compatible requires base_url and does not accept model_path")
+        if self.type == "litellm" and not self.api_key_env:
+            raise ValueError("litellm requires an explicit api_key_env credential reference")
+        if "text" not in self.modalities or len(set(self.modalities)) != len(self.modalities):
+            raise ValueError("modalities must include text, with no duplicates")
         if self.base_url:
             from urllib.parse import urlsplit
             url = urlsplit(self.base_url)
@@ -95,18 +114,18 @@ class StatePolicy(StrictModel):
 
 
 class Budget(StrictModel):
-    max_tokens_per_task: Positive
+    max_tokens_per_task: Positive | None = None
 
 
 class Execution(StrictModel):
-    concurrency: Positive
-    repetitions: Positive
-    timeout_seconds_per_task: Positive
-    max_turns_per_task: Positive
+    concurrency: Positive = 1
+    repetitions: Positive = 1
+    timeout_seconds_per_task: Positive | None = None
+    max_turns_per_task: Positive | None = None
     request_retries: NonNegative = 2
     request_timeout_seconds: Positive = 120
     continue_on_variant_error: bool = True
-    budget: Budget
+    budget: Budget = Field(default_factory=Budget)
 
 
 class CustomMetric(StrictModel):
@@ -151,7 +170,7 @@ class Manifest(StrictModel):
     benchmarks: list[Benchmark] = Field(min_length=1)
     comparisons: list[Comparison] = Field(default_factory=list)
     state_policy: StatePolicy = Field(default_factory=StatePolicy)
-    execution: Execution
+    execution: Execution = Field(default_factory=Execution)
     metrics: Metrics = Field(default_factory=Metrics)
     intervention: Intervention = Field(default_factory=Intervention)
     cost: Cost = Field(default_factory=Cost)
@@ -217,6 +236,10 @@ def resolve_params(value, base: Path):
 def load_manifest(path: str | Path) -> Manifest:
     path = Path(path).resolve()
     raw = copy.deepcopy(yaml.safe_load(path.read_text(encoding="utf-8")))
+    from .composition import expand_experiment
+    raw = expand_experiment(raw, path.parent)
+    from .catalog import resolve_catalogs
+    resolve_catalogs(raw, path.parent)
     manifest = Manifest.model_validate(raw)
     data = manifest.model_dump()
     base = path.parent
@@ -224,8 +247,9 @@ def load_manifest(path: str | Path) -> Manifest:
         if data[field][key]:
             data[field][key] = str((base / data[field][key]).resolve())
     for variant in data["variants"]:
-        if variant["model"]["model_path"]:
-            variant["model"]["model_path"] = str((base / variant["model"]["model_path"]).resolve())
+        for key in ("model_path", "mmproj_path", "server_path"):
+            if variant["model"][key]:
+                variant["model"][key] = str((base / Path(variant["model"][key]).expanduser()).resolve())
         variant["agent_params"] = resolve_params(variant["agent_params"], base)
         variant["tools"]["params"] = resolve_params(variant["tools"]["params"], base)
     for benchmark in data["benchmarks"]:
@@ -252,10 +276,16 @@ def validate_entries(manifest: Manifest):
             raise ConfigurationError("extra_body cannot override model, conversation or tool protocol")
         GenerateConfig(**variant.generation)
         model = variant.model
+        if model.type == "llama_cpp" and "cache_prompt" in variant.generation.get("extra_body", {}):
+            raise ConfigurationError("Set model.cache_prompt instead of generation.extra_body.cache_prompt")
         if model.api_key_env and not os.environ.get(model.api_key_env):
             raise ConfigurationError(f"Missing credential environment variable: {model.api_key_env}")
-        if model.model_path and not Path(model.model_path).is_file():
-            raise ConfigurationError(f"Model file missing: {model.model_path}")
+        for file in (model.model_path, model.mmproj_path, model.server_path):
+            if file and not Path(file).is_file():
+                raise ConfigurationError(f"Model/server file missing: {file}")
+        if model.type == "litellm":
+            from .litellm_provider import validate_generation
+            validate_generation(variant.generation)
     from .storage import redact
     if redact(manifest.model_dump()) != manifest.model_dump():
         raise ConfigurationError("Inline credentials are not allowed; pass environment variable names")

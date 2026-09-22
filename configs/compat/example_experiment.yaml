@@ -1,3 +1,5 @@
+# Compatibility example for the original inline manifest format.
+# New experiments should use the shared registries and configs/experiments/.
 name: react-baseline
 description: A small local OpenAI-compatible endpoint experiment. Replace the endpoint and model with your service.
 variants:
@@ -16,7 +18,7 @@ benchmarks:
   - name: arithmetic
     factory: agentexp.benchmarks:json_task
     params:
-      path: tasks.jsonl
+      path: ../tasks.jsonl
       version: "1"
     score:
       scorer: exact
@@ -33,4 +35,4 @@ metrics:
 intervention:
   policy: forbid
 output:
-  root: ../eval_results
+  root: ../../eval_results

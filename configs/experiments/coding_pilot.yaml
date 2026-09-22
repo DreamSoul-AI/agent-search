@@ -1,0 +1,29 @@
+name: lifelong-coding-pilot
+description: One fixed DeepSWE v1.1 task using the real Lifelong kernel and official isolated verification.
+registry:
+  models: ../models.yaml
+  agents: ../agents.yaml
+  benchmarks: ../benchmarks.yaml
+matrix:
+  agents: [lifelong]
+  models: [Qwen3.8-27B-UD-IQ3_S]
+  benchmarks: [deepswe]
+generation:
+  max_tokens: null
+benchmark_overrides:
+  deepswe:
+    params:
+      task_ids: [abs-module-cache-flags]
+# Task time, turn and total-token caps may be omitted or set to null.
+# The request timeout is separate and must be a positive number of seconds.
+# Official benchmark limits still apply. Think/compaction and cache reads count as usage.
+execution:
+  concurrency: 1
+  repetitions: 1
+  timeout_seconds_per_task: 900
+  max_turns_per_task: null
+  request_timeout_seconds: 300
+  budget:
+    max_tokens_per_task: null
+output:
+  root: ../../eval_results

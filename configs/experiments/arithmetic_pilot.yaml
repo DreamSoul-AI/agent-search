@@ -1,0 +1,21 @@
+name: lifelong-arithmetic-pilot
+registry:
+  models: ../models.yaml
+  agents: ../agents.yaml
+  benchmarks: ../benchmarks.yaml
+matrix:
+  agents: [lifelong]
+  models: [Qwen3.8-27B-UD-IQ3_S]
+  benchmarks: [arithmetic]
+generation:
+  max_tokens: 1024
+# Small acceptance run; these caps are specific to this experiment.
+execution:
+  concurrency: 1
+  repetitions: 1
+  timeout_seconds_per_task: 180
+  max_turns_per_task: 8
+  budget:
+    max_tokens_per_task: 50000
+output:
+  root: ../../eval_results

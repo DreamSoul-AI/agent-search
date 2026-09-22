@@ -18,7 +18,7 @@ def test_model_service_restart_and_owned_cleanup(tmp_path, monkeypatch):
     def launch(args, **kwargs):
         return real_popen([sys.executable, str(Path(__file__).with_name("fake_model_server.py")), *args[1:]], **kwargs)
 
-    monkeypatch.setattr(models, "local_server", lambda: sys.executable)
+    monkeypatch.setattr(models, "local_server", lambda server_path=None: sys.executable)
     monkeypatch.setattr(models.subprocess, "Popen", launch)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))

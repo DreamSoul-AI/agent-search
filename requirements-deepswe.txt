@@ -1,0 +1,2 @@
+# Install into .pier-venv, never into the Inspect environment.
+datacurve-pier==0.3.1

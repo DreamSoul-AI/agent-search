@@ -25,11 +25,24 @@ def endpoint():
                 finish = "tool_calls"
             else:
                 message, finish = {"role": "assistant", "content": "42"}, "stop"
-            data = json.dumps({"id": f"reply-{len(calls)}", "object": "chat.completion", "created": 1,
+            response = {"id": f"reply-{len(calls)}", "object": "chat.completion", "created": 1,
                                "model": body["model"], "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-                               "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13}}).encode()
+                               "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13}}
+            if "no_usage" in str(body["messages"]):
+                response.pop("usage")
+            if body.get("stream"):
+                delta = dict(message)
+                if delta.get("tool_calls"):
+                    delta["tool_calls"] = [{**c, "index": i} for i, c in enumerate(delta["tool_calls"])]
+                chunk = {**response, "object": "chat.completion.chunk",
+                         "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+                usage = {**chunk, "choices": []}
+                chunk.pop("usage", None)
+                data = ("data: " + json.dumps(chunk) + "\n\ndata: " + json.dumps(usage) + "\n\ndata: [DONE]\n\n").encode()
+            else:
+                data = json.dumps(response).encode()
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream" if body.get("stream") else "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             try:

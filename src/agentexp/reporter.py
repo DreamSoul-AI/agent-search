@@ -58,6 +58,11 @@ def read_unit(run_dir, plan, unit):
                         "error": event.error, "log": str(path.relative_to(run_dir))}
                 if event.call and isinstance(event.call.response, dict):
                     call["raw_usage"] = event.call.response.get("usage")
+                    call["usage_source"] = event.call.response.get("_agentexp_usage_source", "provider_response")
+                    call["usage_kind"] = event.call.response.get("_agentexp_usage_kind", "reported")
+                    if call["usage_kind"] == "estimated":
+                        call["estimated_usage"] = call["usage"]
+                        call["usage"] = None
                 calls[call["id"]] = call
                 sample_calls.append(call["id"])
             names = [n for n in sample.scores or {} if n == spec["scorer"] or n.rsplit("/", 1)[-1] == spec["scorer"].rsplit("/", 1)[-1]]

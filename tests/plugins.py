@@ -49,6 +49,12 @@ def create_agent(*, params):
     return FixtureAgent(params)
 
 
+def lifelong_bash_tools(*, params):
+    from agentexp.agents.lifelong_react import tools
+    from agentexp.benchmarks.deepswe import bash
+    return [*tools(params=params), bash()]
+
+
 async def automatic_help(*, request):
     return {"response": "42", "source": "automation"}
 
@@ -80,3 +86,10 @@ def judged_task(params, agent, agent_params, tools, frozen_data, runtime):
     base = json_task(params, agent, agent_params, tools, frozen_data, {})
     base.scorer = [judged()]
     return bind_task(base, agent=agent, agent_params=agent_params, tools=tools, frozen_data=frozen_data, runtime=runtime)
+
+
+@task
+def limited_task(params, agent, agent_params, tools, frozen_data, runtime):
+    task = json_task(params, agent, agent_params, tools, frozen_data, runtime)
+    task.turn_limit = 1
+    return task

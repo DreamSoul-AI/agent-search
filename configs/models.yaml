@@ -1,0 +1,10 @@
+# One catalog supplies all supported LLM/VLM IDs; no YAML per local model.
+catalog:
+  path: ../../python/dreamark/backend/module/devtools/model_defaults.json
+  model_root: ~/.dreamark/models/artifacts
+runtime:
+  llama_cpp:
+    server_path: C:/dev/llama-cpp-b10621-cuda13/llama-server.exe
+    port: 18080
+# Optional named profiles can define a model and generation overrides.
+profiles: {}

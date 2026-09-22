@@ -20,6 +20,7 @@ from inspect_ai.tool import Tool, ToolDef
 
 from ..config import ConfigurationError, load_entry
 from ..storage import CleanupError, digest, redact
+from ..progress import activity, progress
 
 
 @dataclass
@@ -37,20 +38,32 @@ class AgentAdapter(Protocol):
 
 class BoundModel:
     """The adapter can choose messages and tool_choice, not experiment conditions."""
-    def __init__(self, model, generation, tools):
+    def __init__(self, model, generation, tools, sample_id=None):
         self._model = model
         self._generation = generation
         self._tools = tools
         self.name = str(model)
+        self.sample_id = sample_id
 
-    async def generate(self, input, *, tool_choice="auto"):
+    async def generate(self, input, *, tool_choice="auto", tools=None):
         from inspect_ai.util import LimitExceededError, sample_limits
         limit = sample_limits().turn
         if limit.limit is not None and limit.usage >= limit.limit:
             raise LimitExceededError("turn", value=limit.usage, limit=limit.limit, source=limit,
                                      message="Turn budget exhausted before the next generation")
-        return await self._model.generate(input, tools=self._tools, tool_choice=tool_choice,
-                                          config=GenerateConfig(**self._generation), cache=False)
+        selected = self._tools if tools is None else tools
+        allowed = {ToolDef(t).name: ToolDef(t) for t in self._tools}
+        for tool in selected:
+            definition = ToolDef(tool)
+            original = allowed.get(definition.name)
+            if original is None or definition.parameters != original.parameters or definition.description != original.description:
+                raise ConfigurationError("Agent may select a subset of configured tools, not replace their definitions")
+        async with activity(f"Sample {self.sample_id}: model generation"):
+            output = await self._model.generate(input, tools=selected, tool_choice=tool_choice,
+                                               config=GenerateConfig(**self._generation), cache=False)
+        if output.usage:
+            progress(f"Sample {self.sample_id}: model tokens={output.usage.total_tokens} (this call)")
+        return output
 
 
 class AgentContext:
@@ -60,7 +73,8 @@ class AgentContext:
         self.epoch = state.epoch
         self.tools = tuple(tools)
         self.workspace = workspace
-        self.model = BoundModel(get_model(), runtime["generation"], tools)
+        self.environment = copy.deepcopy(state.metadata.get("agentexp_environment", {}))
+        self.model = BoundModel(get_model(), runtime["generation"], tools, state.sample_id)
         if self.model.name != runtime["model"]:
             state.metadata["agentexp_configuration_error"] = "Task overrode the controlled model"
             raise ConfigurationError("Task overrode the controlled model")

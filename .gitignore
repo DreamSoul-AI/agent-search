@@ -1,4 +1,7 @@
 .venv/
+.pier-venv/
+.harbor-venv/
+datasets/
 __pycache__/
 *.egg-info/
 .pytest_cache/
@@ -7,3 +10,5 @@ eval_results/
 comparison_reports/
 build/
 dist/
+!configs/experiments/
+!configs/experiments/*.yaml

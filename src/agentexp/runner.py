@@ -13,7 +13,7 @@ from inspect_ai import Epochs, eval as inspect_eval, eval_retry
 from inspect_ai.log import read_eval_log
 from inspect_ai.model import GenerateConfig, get_model
 
-from .benchmarks import build_benchmark, scorer_spec
+from .benchmarks import apply_execution_limits, build_benchmark, scorer_spec
 from .config import ConfigurationError, Manifest, load_manifest, validate_entries
 from .models import ModelService, ModelServiceError, local_server, owned_process, recover_services
 from .solvers import check_adapter
@@ -29,15 +29,23 @@ def versions():
 def generation_config(manifest, variant):
     config = { "temperature": 0.0, "max_tokens": 2048, **variant.generation,
                               "cache": False, "max_retries": manifest.execution.request_retries,
-                              "timeout": manifest.execution.request_timeout_seconds,
+                              "timeout": variant.model.request_timeout_seconds or manifest.execution.request_timeout_seconds,
                               "max_connections": manifest.execution.concurrency}
     if variant.model.type == "llama_cpp":
-        config["extra_body"] = {**config.get("extra_body", {}), "cache_prompt": False}
+        config["extra_body"] = {**config.get("extra_body", {}), "cache_prompt": variant.model.cache_prompt}
+        if variant.model.stream:
+            config["extra_body"]["stream_options"] = {"include_usage": True}
+        if config.get("top_k") is not None:
+            config["extra_body"]["top_k"] = config.pop("top_k")
     return GenerateConfig(**config).model_dump(mode="json", exclude_none=True)
 
 
 def prepare(manifest: Manifest):
     """Prepare and compare protocol/data once, without launching inference."""
+    manifest = manifest.model_copy(deep=True)
+    for variant in manifest.variants:
+        if variant.model.type == "llama_cpp":
+            variant.model.server_path = local_server(variant.model.server_path)
     validate_entries(manifest)
     plan = {"schema_version": 1, "manifest": manifest.model_dump(), "versions": versions(),
             "framework_sha256": framework_hash(), "entries": {}, "benchmarks": {}, "variants": {}}
@@ -45,16 +53,28 @@ def prepare(manifest: Manifest):
     for variant in manifest.variants:
         adapter = check_adapter(variant.agent, variant.agent_params)
         info = {"generation": generation_config(manifest, variant), "capabilities": adapter.evidence_capabilities,
+                "adapter_fingerprints": adapter.fingerprints() if hasattr(adapter, "fingerprints") else {},
                 "model_sha256": file_hash(variant.model.model_path) if variant.model.model_path else None,
+                "mmproj_sha256": file_hash(variant.model.mmproj_path) if variant.model.mmproj_path else None,
                 "benchmarks": {}}
         if variant.model.type == "llama_cpp":
-            info["server_sha256"] = file_hash(local_server())
+            from .models import server_arguments
+            info["server_sha256"] = file_hash(variant.model.server_path)
+            info["server_arguments"] = server_arguments(variant.model, variant.model.server_path)
         plan["variants"][variant.id] = info
         for entry in (variant.agent, variant.tools.factory):
             plan["entries"][entry] = entry_fingerprint(entry)
         for benchmark in manifest.benchmarks:
             task = build_benchmark(benchmark, variant)
+            apply_execution_limits(task, manifest.execution)
             samples = list(task.dataset)
+            for sample in samples:
+                if isinstance(sample.input, list):
+                    for message in sample.input:
+                        if isinstance(message.content, list):
+                            media = {c.type for c in message.content if c.type in {"image", "audio", "video"}}
+                            if media - set(variant.model.modalities):
+                                raise ConfigurationError(f"{variant.id}: model does not declare sample modalities {sorted(media)}")
             if any(s.id is None for s in samples) or len({str(s.id) for s in samples}) != len(samples):
                 raise ConfigurationError("Each benchmark must provide unique stable sample IDs")
             if benchmark.limit:
@@ -126,9 +146,15 @@ def check_snapshot(plan, run_dir=None):
     if manifest.state_policy.initial_snapshot and (not Path(snapshot).is_dir() or tree_hash(snapshot) != plan["initial_snapshot_sha256"]):
         raise ConfigurationError("Initial state snapshot changed")
     for variant in manifest.variants:
+        adapter = check_adapter(variant.agent, variant.agent_params)
+        fingerprints = adapter.fingerprints() if hasattr(adapter, "fingerprints") else {}
+        if fingerprints != plan["variants"][variant.id].get("adapter_fingerprints", {}):
+            raise ConfigurationError("Agent source dependencies changed")
         if variant.model.model_path and file_hash(variant.model.model_path) != plan["variants"][variant.id]["model_sha256"]:
             raise ConfigurationError("Model weights changed")
-        if variant.model.type == "llama_cpp" and file_hash(local_server()) != plan["variants"][variant.id]["server_sha256"]:
+        if variant.model.mmproj_path and file_hash(variant.model.mmproj_path) != plan["variants"][variant.id]["mmproj_sha256"]:
+            raise ConfigurationError("Visual projection weights changed")
+        if variant.model.type == "llama_cpp" and file_hash(local_server(variant.model.server_path)) != plan["variants"][variant.id]["server_sha256"]:
             raise ConfigurationError("llama-server executable changed")
     return manifest
 
@@ -139,6 +165,8 @@ def log_paths(run_dir, unit):
 
 
 def _execute(run_dir: Path, plan, index):
+    from .progress import progress
+    progress(f"Run directory: {run_dir}")
     manifest = Manifest.model_validate(plan["manifest"])
     index.update(ended=False, exit_code=None, owner={"pid": os.getpid(), "created_at": psutil.Process().create_time()})
     atomic_json(run_dir / "run.json", index)
@@ -156,17 +184,28 @@ def _execute(run_dir: Path, plan, index):
             if not units:
                 continue
             try:
+                progress(f"Model service: {variant.id}")
                 base_url, service_ref = service.prepare(variant.model, plan["variants"][variant.id]["model_sha256"])
-                model = get_model(f"openai-api/agentexp/{variant.model.model_name}", base_url=base_url,
-                                  api_key_var=variant.model.api_key_env or "AGENTEXP_NO_AUTH", responses_api=False,
+                if variant.model.type == "litellm":
+                    from . import litellm_provider  # registers the Inspect provider
+                    model_name = f"agentexp_litellm/{variant.model.model_name}"
+                    model_args = {"api_key_var": variant.model.api_key_env, "stream": variant.model.stream}
+                else:
+                    model_name = f"openai-api/agentexp/{variant.model.model_name}"
+                    model_args = {"api_key_var": variant.model.api_key_env or "AGENTEXP_NO_AUTH", "responses_api": False,
+                                  "stream": variant.model.stream}
+                model = get_model(model_name, base_url=base_url, **model_args,
                                   config=GenerateConfig(**plan["variants"][variant.id]["generation"]))
                 for unit in units:
+                    progress(f"Benchmark: {unit['benchmark']} / {variant.id}")
                     active_unit = unit
                     benchmark = next(b for b in manifest.benchmarks if b.name == unit["benchmark"])
                     runtime = {"run_id": run_dir.name, "run_dir": str(run_dir), "variant": variant.id,
                                "benchmark": benchmark.name, "initial_snapshot": str(run_dir / "initial_state") if manifest.state_policy.initial_snapshot else None,
                                "generation": plan["variants"][variant.id]["generation"],
-                               "model": f"openai-api/agentexp/{variant.model.model_name}",
+                               "model": model_name,
+                               "execution": manifest.execution.model_dump(),
+                               "context_size": variant.model.context_size if variant.model.type == "llama_cpp" else variant.model.context_window,
                                "required_evidence": sorted({evidence for group in manifest.comparisons if variant.id in group.variants
                                    for control, evidence in (("model", "model_calls"), ("generation", "model_calls"), ("tools", "tool_events"), ("intervention", "intervention")) if control in group.controlled}),
                                "intervention": manifest.intervention.model_dump(), "credential_envs": sorted(secret_envs)}
@@ -182,6 +221,7 @@ def _execute(run_dir: Path, plan, index):
                     atomic_json(run_dir / "run.json", index)
                     try:
                         task = build_benchmark(benchmark, variant, frozen_data=frozen, runtime=runtime)
+                        apply_execution_limits(task, manifest.execution)
                         if scorer_spec(task, benchmark.score)["protocol"] != plan["variants"][variant.id]["benchmarks"][benchmark.name]["protocol"]:
                             raise ConfigurationError("Effective task protocol changed after freezing")
                         options = dict(log_dir=str(run_dir / "logs" / variant.id / benchmark.name),
@@ -196,9 +236,7 @@ def _execute(run_dir: Path, plan, index):
                             else:
                                 logs = inspect_eval(task, model=model, sample_id=plan["benchmarks"][benchmark.name]["sample_ids"],
                                                     epochs=Epochs(manifest.execution.repetitions, benchmark.score.reducer),
-                                                    time_limit=manifest.execution.timeout_seconds_per_task,
-                                                    token_limit=manifest.execution.budget.max_tokens_per_task,
-                                                    turn_limit=manifest.execution.max_turns_per_task, **options)
+                                                    **options)
                         finally:
                             active_index.reset(token)
                         if len(logs) != 1:
@@ -272,6 +310,8 @@ def run_experiment(path: str | Path):
 
 
 def _new_run(source):
+    from .progress import progress
+    progress("Preparing experiment and freezing configuration/data")
     manifest = load_manifest(source)
     plan, datasets = prepare(manifest)
     run_dir = unique_directory(Path(manifest.output.root))
