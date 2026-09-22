@@ -1,168 +1,271 @@
+"""Strict manifest parsing; resolving paths never changes process cwd."""
 from __future__ import annotations
 
+import copy
+import importlib
+import inspect
+import os
+import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+Positive = Annotated[int, Field(strict=True, gt=0)]
+NonNegative = Annotated[int, Field(strict=True, ge=0)]
+Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
+
+
+class ConfigurationError(ValueError):
+    pass
+
 
 class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class Plugin(StrictModel):
-    plugin: str
-    version: str | None = None
-    parameters: dict[str, Any] = Field(default_factory=dict)
-
-
-class BenchmarkConfig(Plugin):
-    split: str = "evaluation"
-    backend: Literal["plugin", "inspect", "evalscope"] = "plugin"
-    options: dict[str, Any] = Field(default_factory=dict)
-    python: str | None = None
-
-    @model_validator(mode="after")
-    def native_options(self):
-        if self.backend == "plugin" and (self.options or self.python):
-            raise ValueError("benchmark.options/python require a native backend")
-        return self
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
 
 class ModelConfig(StrictModel):
-    id: str = "mockllm/model"
+    type: Literal["llama_cpp", "openai_compatible"]
+    model_name: str = Field(min_length=1)
+    model_path: str | None = None
+    n_gpu_layers: Annotated[int, Field(strict=True, ge=-1)] = -1
+    context_size: Positive = 4096
+    port: Annotated[int, Field(strict=True, ge=1, le=65535)] = 8080
     base_url: str | None = None
-    api: Literal["auto", "chat_completions", "responses"] = "auto"
-    generation: dict[str, Any] = Field(default_factory=dict)
-    # These are estimates, never supplier invoices. No automatic online pricing.
-    prices: dict[str, float] | None = None
-    currency: str = "USD"
-    price_version: str | None = None
+    api_key_env: str | None = None
+
+    @model_validator(mode="after")
+    def endpoint(self):
+        if self.type == "llama_cpp":
+            if not self.model_path or self.base_url:
+                raise ValueError("llama_cpp requires model_path and does not accept base_url")
+        elif not self.base_url or self.model_path:
+            raise ValueError("openai_compatible requires base_url and does not accept model_path")
+        if self.base_url:
+            from urllib.parse import urlsplit
+            url = urlsplit(self.base_url)
+            if url.scheme not in {"http", "https"} or not url.netloc or url.username or url.password or url.query:
+                raise ValueError("base_url must be an HTTP(S) endpoint without credentials or query parameters")
+        if self.api_key_env and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.api_key_env):
+            raise ValueError("api_key_env must name an environment variable")
+        return self
 
 
 class ToolsConfig(StrictModel):
-    allowed: list[str] = Field(default_factory=list)
-    version: str = "1"
-    inspect: list[Plugin] = Field(default_factory=list)
-
-
-class Shared(StrictModel):
-    model: ModelConfig = Field(default_factory=ModelConfig)
-    tools: ToolsConfig = Field(default_factory=ToolsConfig)
-    state_policy: Literal["isolated_per_trial", "inherit_per_sequence"] = "isolated_per_trial"
-    resources: dict[str, Any] = Field(default_factory=dict)
+    factory: str = "agentexp.tools:empty"
+    params: dict[str, Any] = Field(default_factory=dict)
 
 
 class Variant(StrictModel):
-    id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
-    agent: Plugin
-    initial_state: dict[str, Any] = Field(default_factory=dict)
-    state_provenance: str = "empty"
-    state_build_cost: float | None = None
-
-    @model_validator(mode="after")
-    def provenance(self):
-        if self.initial_state and self.state_provenance == "empty":
-            raise ValueError("nonempty initial_state requires state_provenance")
-        return self
+    id: Identifier
+    agent: str
+    agent_params: dict[str, Any] = Field(default_factory=dict)
+    model: ModelConfig
+    generation: dict[str, Any] = Field(default_factory=dict)
+    tools: ToolsConfig = Field(default_factory=ToolsConfig)
 
 
-class Requirements(StrictModel):
-    controlled_variables: list[Literal["model", "tools"]] = Field(default_factory=lambda: ["model", "tools"])
-    hard_limits: list[Literal["timeout", "budget"]] = Field(default_factory=lambda: ["timeout"])
+class ScoreConfig(StrictModel):
+    scorer: str
+    metric: str
+    reducer: str = "mean"
+
+
+class Benchmark(StrictModel):
+    name: Identifier
+    factory: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    limit: Positive | None = None
+    score: ScoreConfig
+
+
+CONTROLLED = {"model", "generation", "tools", "benchmarks", "execution", "state_policy", "intervention"}
+
+
+class Comparison(StrictModel):
+    baseline: str
+    variants: list[str] = Field(min_length=2)
+    controlled: list[str] = Field(default_factory=lambda: sorted(CONTROLLED))
+
+
+class StatePolicy(StrictModel):
+    scope: Literal["per_sample"] = "per_sample"
+    initial_snapshot: str | None = None
 
 
 class Budget(StrictModel):
-    max_tokens_per_trial: int | None = Field(default=None, gt=0)
-    max_tokens_total: int | None = Field(default=None, gt=0)
+    max_tokens_per_task: Positive
 
 
 class Execution(StrictModel):
-    repetitions: int = Field(default=1, ge=1)
-    seed: int = 42
-    concurrency: int = Field(default=1, ge=1)
-    timeout_seconds: float = Field(default=600, gt=0)
-    budget: Budget = Field(default_factory=Budget)
-    max_infra_retries: int = Field(default=0, ge=0)
-    retry_backoff_seconds: float = Field(default=1, ge=0)
-    human_intervention: Literal["forbid", "block_and_continue", "record_and_continue"] = "forbid"
-    human_timeout_seconds: float = Field(default=3600, gt=0)
+    concurrency: Positive
+    repetitions: Positive
+    timeout_seconds_per_task: Positive
+    max_turns_per_task: Positive
+    request_retries: NonNegative = 2
+    request_timeout_seconds: Positive = 120
+    continue_on_variant_error: bool = True
+    budget: Budget
 
 
-class MetricConfig(Plugin):
-    required: bool = True
+class CustomMetric(StrictModel):
+    name: Identifier
+    function: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    required_evidence: list[str] = Field(default_factory=list)
 
 
-class ReportConfig(StrictModel):
-    template: Literal["standard"] = "standard"
+class Metrics(StrictModel):
+    pass_k: list[Positive] = Field(default_factory=list)
+    custom: list[CustomMetric] = Field(default_factory=list)
 
 
-class ScheduleConfig(StrictModel):
-    interval_seconds: float = Field(gt=0)
-    overlap: Literal["skip", "queue"] = "skip"
-    pause_after_consecutive_infra_failures: int = Field(default=3, ge=1)
-
-
-class ExperimentConfig(StrictModel):
-    schema_version: Literal[1] = 1
-    name: str
-    benchmark: BenchmarkConfig
-    variants: list[Variant] = Field(min_length=1)
-    shared: Shared = Field(default_factory=Shared)
-    requirements: Requirements = Field(default_factory=Requirements)
-    execution: Execution = Field(default_factory=Execution)
-    metrics: list[MetricConfig] = Field(default_factory=lambda: [MetricConfig(plugin=n, required=n != "cost") for n in ("benchmark_score", "token_usage", "cost", "runtime", "human_intervention")])
-    report: ReportConfig = Field(default_factory=ReportConfig)
-    schedule: ScheduleConfig | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def native_defaults(cls, data):
-        if isinstance(data, dict) and data.get("benchmark", {}).get("backend", "plugin") != "plugin":
-            data = dict(data)
-            # Native evaluators own their sandbox/tool lifecycle. Do not claim
-            # that killing our worker proves their external work has stopped.
-            data.setdefault("requirements", {"controlled_variables": ["model"], "hard_limits": []})
-            data.setdefault("metrics", [{"plugin": name, "required": name == "benchmark_score"}
-                for name in ("benchmark_score", "token_usage", "cost", "runtime", "human_intervention")])
-        return data
+class Intervention(StrictModel):
+    policy: Literal["forbid", "callback"] = "forbid"
+    function: str | None = None
+    timeout_seconds: Positive | None = None
 
     @model_validator(mode="after")
-    def unique_ids(self):
-        if len({v.id for v in self.variants}) != len(self.variants):
-            raise ValueError("variant IDs must be unique")
-        if len({m.plugin for m in self.metrics}) != len(self.metrics):
-            raise ValueError("metric plugins must be unique")
-        if self.shared.tools.inspect and self.benchmark.backend != "inspect":
-            raise ValueError("shared.tools.inspect requires benchmark.backend=inspect")
+    def callback(self):
+        if self.policy == "callback" and (not self.function or not self.timeout_seconds):
+            raise ValueError("callback requires function and timeout_seconds")
+        if self.policy == "forbid" and (self.function or self.timeout_seconds):
+            raise ValueError("forbid does not accept callback settings")
         return self
 
 
-def load_config(path: str | Path) -> ExperimentConfig:
+class Cost(StrictModel):
+    scope: Literal["api_fees"] = "api_fees"
+    billing_file: str | None = None
+
+
+class Output(StrictModel):
+    root: str = "./eval_results"
+
+
+class Manifest(StrictModel):
+    name: str = Field(min_length=1)
+    description: str = ""
+    variants: list[Variant] = Field(min_length=1)
+    benchmarks: list[Benchmark] = Field(min_length=1)
+    comparisons: list[Comparison] = Field(default_factory=list)
+    state_policy: StatePolicy = Field(default_factory=StatePolicy)
+    execution: Execution
+    metrics: Metrics = Field(default_factory=Metrics)
+    intervention: Intervention = Field(default_factory=Intervention)
+    cost: Cost = Field(default_factory=Cost)
+    output: Output = Field(default_factory=Output)
+
+    @model_validator(mode="after")
+    def relationships(self):
+        for values, label in [(self.variants, "variant"), (self.benchmarks, "benchmark"), (self.metrics.custom, "metric")]:
+            ids = [getattr(v, "id", getattr(v, "name", None)) for v in values]
+            if len(set(ids)) != len(ids):
+                raise ValueError(f"Duplicate {label} identifiers")
+        variants = {v.id: v for v in self.variants}
+        for group in self.comparisons:
+            if len(set(group.variants)) != len(group.variants) or group.baseline not in group.variants:
+                raise ValueError("Comparison baseline must belong to unique variant list")
+            if set(group.variants) - variants.keys() or set(group.controlled) - CONTROLLED:
+                raise ValueError("Unknown comparison variant or controlled field")
+            baseline = variants[group.baseline]
+            for field in set(group.controlled) & {"model", "generation", "tools"}:
+                if any(getattr(variants[v], field) != getattr(baseline, field) for v in group.variants):
+                    raise ValueError(f"Controlled variable differs: {field}")
+        if any(k > self.execution.repetitions for k in self.metrics.pass_k):
+            raise ValueError("pass_k cannot exceed repetitions")
+        if len(set(self.metrics.pass_k)) != len(self.metrics.pass_k):
+            raise ValueError("Duplicate pass_k values")
+        reserved = {"primary", "completion_rate", "throughput", "tokens", "api_fees", "agent_seconds", "total_seconds", "setup_seconds", "scoring_seconds",
+                    "human_intervention_rate", "intervention_requests", "intervention_wait_seconds", "intervention_refused", "intervention_timeouts",
+                    "error_rate", "timeout_rate", "limit_rate", "cancelled_rate", "interrupted_rate"}
+        if any(m.name in reserved for m in self.metrics.custom):
+            raise ValueError("Custom metric cannot replace a built-in metric")
+        return self
+
+
+def load_entry(entry: str):
+    try:
+        module, name = entry.split(":", 1)
+        result = getattr(importlib.import_module(module), name)
+        if not callable(result):
+            raise TypeError("entry is not callable")
+        return result
+    except (ValueError, ImportError, AttributeError, TypeError) as exc:
+        raise ConfigurationError(f"Cannot load entry {entry}: {exc}") from exc
+
+
+def check_signature(entry: str, **kwargs):
+    function = load_entry(entry)
+    try:
+        inspect.signature(function).bind(**kwargs)
+    except TypeError as exc:
+        raise ConfigurationError(f"Incompatible entry {entry}: {exc}") from exc
+    return function
+
+
+def resolve_params(value, base: Path):
+    """Only explicit path/file keys are paths; arbitrary strings remain untouched."""
+    if isinstance(value, dict):
+        return {k: str((base / v).resolve()) if isinstance(v, str) and (k in {"path", "file"} or k.endswith(("_path", "_file"))) else resolve_params(v, base) for k, v in value.items()}
+    if isinstance(value, list):
+        return [resolve_params(v, base) for v in value]
+    return value
+
+
+def load_manifest(path: str | Path) -> Manifest:
     path = Path(path).resolve()
-    data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
-    # File locations belong to benchmark plugins; the provided file plugins use path.
-    if isinstance(data, dict):
-        benchmark = data.get("benchmark", {})
-        parameters = benchmark.get("parameters", {})
-        if "path" in parameters:
-            parameters["path"] = str((path.parent / parameters["path"]).resolve())
-        if benchmark.get("backend") == "evalscope" and "local_path" in parameters:
-            parameters["local_path"] = str((path.parent / parameters["local_path"]).resolve())
-        if benchmark.get("python"):
-            benchmark["python"] = str((path.parent / benchmark["python"]).resolve())
-        # Inspect task files are interpreted relative to the experiment YAML.
-        reference = benchmark.get("plugin", "")
-        file, separator, name = reference.partition("@")
-        if benchmark.get("backend") == "inspect" and file.endswith(".py"):
-            benchmark["plugin"] = str((path.parent / file).resolve()) + (separator + name if separator else "")
-        if benchmark.get("backend") == "inspect":
-            for variant in data.get("variants", []):
-                agent = variant.get("agent", {})
-                if agent.get("plugin") == "inspect":
-                    settings = agent.get("parameters", {})
-                    file, separator, name = settings.get("solver", "").partition("@")
-                    if file.endswith(".py"):
-                        settings["solver"] = str((path.parent / file).resolve()) + (separator + name if separator else "")
-    return ExperimentConfig.model_validate(data)
+    raw = copy.deepcopy(yaml.safe_load(path.read_text(encoding="utf-8")))
+    manifest = Manifest.model_validate(raw)
+    data = manifest.model_dump()
+    base = path.parent
+    for field, key in [("output", "root"), ("state_policy", "initial_snapshot"), ("cost", "billing_file")]:
+        if data[field][key]:
+            data[field][key] = str((base / data[field][key]).resolve())
+    for variant in data["variants"]:
+        if variant["model"]["model_path"]:
+            variant["model"]["model_path"] = str((base / variant["model"]["model_path"]).resolve())
+        variant["agent_params"] = resolve_params(variant["agent_params"], base)
+        variant["tools"]["params"] = resolve_params(variant["tools"]["params"], base)
+    for benchmark in data["benchmarks"]:
+        benchmark["params"] = resolve_params(benchmark["params"], base)
+    for metric in data["metrics"]["custom"]:
+        metric["params"] = resolve_params(metric["params"], base)
+    return Manifest.model_validate(data)
+
+
+def validate_entries(manifest: Manifest):
+    from inspect_ai.model import GenerateConfig
+    import locale
+    if locale.getpreferredencoding(False).lower().replace("-", "") != "utf8":
+        raise ConfigurationError("Inspect requires UTF-8 mode: launch with python -X utf8 -m agentexp (or PYTHONUTF8=1)")
+    for variant in manifest.variants:
+        check_signature(variant.agent, params=variant.agent_params)
+        check_signature(variant.tools.factory, params=variant.tools.params)
+        unknown = set(variant.generation) - GenerateConfig.model_fields.keys()
+        owned = set(variant.generation) & {"cache", "max_retries", "timeout", "max_connections"}
+        unsupported = set(variant.generation) & {"fallback_models", "batch", "internal_tools", "adaptive_connections"}
+        if unknown or owned or unsupported or variant.generation.get("num_choices", 1) != 1:
+            raise ConfigurationError(f"Unsupported generation fields: {unknown}; execution-owned fields: {owned}")
+        if set(variant.generation.get("extra_body", {})) & {"model", "messages", "tools", "tool_choice", "stream", "n"}:
+            raise ConfigurationError("extra_body cannot override model, conversation or tool protocol")
+        GenerateConfig(**variant.generation)
+        model = variant.model
+        if model.api_key_env and not os.environ.get(model.api_key_env):
+            raise ConfigurationError(f"Missing credential environment variable: {model.api_key_env}")
+        if model.model_path and not Path(model.model_path).is_file():
+            raise ConfigurationError(f"Model file missing: {model.model_path}")
+    from .storage import redact
+    if redact(manifest.model_dump()) != manifest.model_dump():
+        raise ConfigurationError("Inline credentials are not allowed; pass environment variable names")
+    for benchmark in manifest.benchmarks:
+        check_signature(benchmark.factory, params=benchmark.params, agent="", agent_params={}, tools={}, frozen_data=None, runtime={})
+    for metric in manifest.metrics.custom:
+        check_signature(metric.function, evidence={}, params=metric.params)
+    if manifest.intervention.function:
+        function = check_signature(manifest.intervention.function, request={})
+        if not inspect.iscoroutinefunction(function):
+            raise ConfigurationError("Intervention callbacks must be async so cancellation can be bounded")
+    if manifest.state_policy.initial_snapshot and not Path(manifest.state_policy.initial_snapshot).is_dir():
+        raise ConfigurationError("initial_snapshot must be a directory")

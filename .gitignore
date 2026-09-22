@@ -1,11 +1,9 @@
 .venv/
-.venv-*/
-.agentexp/
-*.egg-info/
 __pycache__/
+*.egg-info/
 .pytest_cache/
+.test-tmp/
+eval_results/
+comparison_reports/
 build/
-.test-runs/
-
-# Custom pytest temporary directories
-/.pytest-*/
+dist/

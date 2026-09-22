@@ -1,44 +1,36 @@
-import json
+import importlib
 
 import pytest
+from inspect_ai.dataset import MemoryDataset, Sample
 
-from agentexp.builtins import CounterBenchmark, GSM8KBenchmark, JsonlBenchmark
-from agentexp.contracts import AgentResult
-
-
-async def test_gsm8k_original_answer_protocol_and_reference_separation(tmp_path):
-    path = tmp_path / "test.jsonl"
-    path.write_text(json.dumps({"question": "Synthetic protocol fixture: how many?", "answer": "hidden reasoning\n#### 1,234"}), encoding="utf-8")
-    benchmark = GSM8KBenchmark(str(path), revision="synthetic-fixture")
-    task = (await benchmark.tasks("test"))[0]
-    assert not hasattr(task.public(), "reference")
-    assert "hidden reasoning" not in task.public().prompt
-    for answer, expected in [("work\n#### 1234", 1), ("#### 1,234", 1), ("1234", 0), ("#### 1234.0", 0), ("#### 0\n#### 1234", 0)]:
-        score = await benchmark.score(task, AgentResult(answer), {})
-        assert score.value == expected
-    assert not benchmark.allows_state
-    assert (await benchmark.tasks("test"))[0].id == task.id
+from agentexp.reporter import build_report
+from agentexp.runner import run_experiment
+from agentexp.storage import read_json
+from tests.test_experiments import rewrite
 
 
-async def test_counter_scores_terminal_state_and_restores_checkpoint(tmp_path):
-    benchmark = CounterBenchmark(targets=[2])
-    task = (await benchmark.tasks("evaluation"))[0]
-    environment = await benchmark.environment(task, tmp_path)
-    assert (await benchmark.score(task, AgentResult("I succeeded"), await environment.snapshot())).value == 0
-    await environment.act("add", {"amount": 2})
-    snapshot = await environment.snapshot()
-    assert (await benchmark.score(task, AgentResult("anything"), snapshot)).value == 1
-    restored = await benchmark.environment(task, tmp_path)
-    await restored.restore(snapshot)
-    assert await restored.snapshot() == {"value": 2}
-    with pytest.raises(ValueError):
-        await restored.act("add", {"amount": True})
+@pytest.mark.parametrize("fewshot", [0, 1])
+def test_official_gsm8k_protocol_retained_and_frozen(make_manifest, monkeypatch, fewshot):
+    pytest.importorskip("inspect_evals")
+    official = importlib.import_module("inspect_evals.gsm8k.gsm8k")
+    loads = []
 
+    def dataset(**kwargs):
+        loads.append(kwargs["split"])
+        return MemoryDataset([Sample(id="math-1", input="What is 17 + 25?", target="42", metadata={"reasoning": "17 plus 25 equals 42"})])
 
-async def test_jsonl_filters_split_and_preserves_positions(tmp_path):
-    path = tmp_path / "tasks.jsonl"
-    path.write_text('\n'.join(json.dumps(row) for row in [{"id": "a", "input": "x", "target": "y", "sequence": "s", "position": 4}, {"id": "b", "input": "z", "target": "t", "split": "train"}]), encoding="utf-8")
-    benchmark = JsonlBenchmark(str(path))
-    tasks = await benchmark.tasks("evaluation")
-    assert len(tasks) == 1 and tasks[0].position == 4 and tasks[0].sequence == "s"
-    assert (await benchmark.score(tasks[0], AgentResult(" y "), {})).value == 1
+    monkeypatch.setattr(official, "hf_dataset", dataset)
+    path, config = make_manifest(params={"answer": "ANSWER: 42"}, repetitions=1)
+    config["benchmarks"][0].update(factory="agentexp.benchmarks:gsm8k", params={"fewshot": fewshot}, score={"scorer": "match", "metric": "accuracy"})
+    rewrite(path, config)
+    run, code = run_experiment(path)
+    assert code == 0, read_json(run / "run.json")
+    assert loads == (["train", "test"] if fewshot else ["test"])  # execution uses only frozen protocol/data
+    table = build_report([run])["tables"][0]
+    assert table["metrics"]["primary"]["value"] == 1
+    assert table["score_spec"]["scorer_params"]["numeric"] is True
+    from inspect_ai.log import read_eval_log
+    log = read_eval_log(str(next((run / "logs").rglob("*.eval"))))
+    messages = log.samples[0].messages
+    assert any(official.MATH_PROMPT_TEMPLATE.format(prompt="What is 17 + 25?") == m.text for m in messages)
+    assert any(m.role == "system" for m in messages) == bool(fewshot)

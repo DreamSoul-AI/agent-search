@@ -1,126 +1,110 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
+import os
 import re
-import sqlite3
-import time
-import uuid
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from uuid import uuid4
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
-SECRET = re.compile(r"^(api[_-]?key|authorization|password|secret|access[_-]?token|refresh[_-]?token)$", re.I)
-
-
-def redact(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {k: "[REDACTED:field-v1]" if SECRET.match(k) else redact(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [redact(v) for v in value]
-    return value
+from .config import ConfigurationError, load_entry
 
 
-def canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+class BusyError(RuntimeError):
+    pass
 
 
-def digest(value: Any) -> str:
+class CleanupError(RuntimeError):
+    pass
+
+
+def canonical(value) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def digest(value) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
-def identity(prefix: str) -> str:
-    return f"{prefix}_{uuid.uuid4().hex[:16]}"
+def file_hash(path: str | Path) -> str:
+    h = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
-def write_json(path: Path, value: Any) -> None:
+def tree_hash(path: str | Path) -> str:
+    root = Path(path)
+    files = {}
+    for item in sorted(root.rglob("*")):
+        if item.is_symlink():
+            raise ConfigurationError(f"Snapshots cannot contain symbolic links: {item}")
+        if item.is_file():
+            files[item.relative_to(root).as_posix()] = file_hash(item)
+    return digest(files)
+
+
+def entry_fingerprint(entry: str) -> dict:
+    obj = load_entry(entry)
+    source = inspect.getsourcefile(inspect.unwrap(obj))
+    return {"entry": entry, "source_sha256": file_hash(source) if source else None}
+
+
+def read_json(path: str | Path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def atomic_json(path: str | Path, value):
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + f".{uuid.uuid4().hex}.tmp")
-    temporary.write_text(canonical(redact(value)), encoding="utf-8")
-    temporary.replace(path)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8", newline="\n") as out:
+            json.dump(value, out, ensure_ascii=False, indent=2, allow_nan=False)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
-class Store:
-    """Private execution state and redacted events in an atomic local ledger.
+@contextmanager
+def manifest_lock(source: str | Path):
+    # Machine-local, independent of output.root and shared by run/resume/schedule.
+    key = hashlib.sha256(os.path.normcase(str(Path(source).resolve())).encode()).hexdigest()
+    directory = Path(tempfile.gettempdir()) / "agentexp-locks"
+    directory.mkdir(exist_ok=True)
+    lock = FileLock(directory / f"{key}.lock", timeout=0)
+    try:
+        lock.acquire()
+    except Timeout as exc:
+        raise BusyError("This manifest is already running") from exc
+    try:
+        yield lock
+    finally:
+        lock.release()
 
-    Operational records must round-trip exactly (including opaque Agent state).
-    Redaction belongs to event/report copies, never to recovery inputs.
-    """
-    def __init__(self, root: str | Path = ".agentexp"):
-        self.root = Path(root).resolve()
-        self.root.mkdir(parents=True, exist_ok=True)
-        # Changing journal mode races with another process opening a new ledger.
-        # Serialize initialization only; normal transactions still use SQLite WAL.
-        with FileLock(str(self.root / "initialize.lock"), timeout=30):
-            with self.connection() as connection:
-                connection.execute("PRAGMA journal_mode=WAL")
-                connection.executescript("""
-                CREATE TABLE IF NOT EXISTS records (
-                    kind TEXT NOT NULL, id TEXT NOT NULL, parent TEXT,
-                    payload TEXT NOT NULL, PRIMARY KEY(kind,id));
-                CREATE INDEX IF NOT EXISTS records_parent ON records(kind,parent);
-                CREATE TABLE IF NOT EXISTS events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, attempt_id TEXT NOT NULL,
-                    time REAL NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL,
-                    data TEXT NOT NULL, event_id TEXT NOT NULL UNIQUE);
-                CREATE INDEX IF NOT EXISTS event_attempt ON events(attempt_id,seq);
-            """)
 
-    @contextmanager
-    def connection(self):
-        connection = sqlite3.connect(self.root / "ledger.sqlite3", timeout=30)
-        connection.row_factory = sqlite3.Row
-        try:
-            with connection:
-                yield connection
-        finally:
-            connection.close()
+def redact(value, secrets=()):
+    if isinstance(value, dict):
+        return {k: "[REDACTED]" if re.fullmatch(r"(?i)(api_key|authorization|password|secret|access_token)", str(k)) else redact(v, secrets) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact(v, secrets) for v in value]
+    if isinstance(value, str):
+        for secret in secrets:
+            if secret:
+                value = value.replace(secret, "[REDACTED]")
+    return value
 
-    def put(self, kind: str, id: str, payload: dict, parent: str | None = None):
-        with self.connection() as c:
-            c.execute("INSERT INTO records VALUES(?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload, parent=COALESCE(excluded.parent,records.parent)", (kind, id, parent, canonical(payload)))
 
-    def get(self, kind: str, id: str) -> dict:
-        with self.connection() as c:
-            row = c.execute("SELECT payload FROM records WHERE kind=? AND id=?", (kind, id)).fetchone()
-        if row is None:
-            raise KeyError(f"unknown {kind}: {id}")
-        return json.loads(row[0])
-
-    def update(self, kind: str, id: str, **changes) -> dict:
-        with self.connection() as c:
-            c.execute("BEGIN IMMEDIATE")
-            row = c.execute("SELECT payload FROM records WHERE kind=? AND id=?", (kind, id)).fetchone()
-            if row is None:
-                raise KeyError(f"unknown {kind}: {id}")
-            value = json.loads(row[0])
-            value.update(changes)
-            c.execute("UPDATE records SET payload=? WHERE kind=? AND id=?", (canonical(value), kind, id))
-        return value
-
-    def list(self, kind: str, parent: str | None = None) -> list[dict]:
-        with self.connection() as c:
-            if parent is None:
-                rows = c.execute("SELECT payload FROM records WHERE kind=? ORDER BY rowid", (kind,)).fetchall()
-            else:
-                rows = c.execute("SELECT payload FROM records WHERE kind=? AND parent=? ORDER BY rowid", (kind, parent)).fetchall()
-        return [json.loads(r[0]) for r in rows]
-
-    def emit(self, attempt_id: str, kind: str, data: dict, source: str = "framework", event_id: str | None = None):
-        with self.connection() as c:
-            c.execute("INSERT OR IGNORE INTO events(attempt_id,time,kind,source,data,event_id) VALUES(?,?,?,?,?,?)", (attempt_id, time.time(), kind, source, canonical(redact(data)), event_id or identity("event")))
-
-    def events(self, attempt_id: str) -> list[dict]:
-        with self.connection() as c:
-            rows = c.execute("SELECT * FROM events WHERE attempt_id=? ORDER BY seq", (attempt_id,)).fetchall()
-        return [dict(r) | {"data": json.loads(r["data"])} for r in rows]
-
-    def directory(self, experiment_id: str) -> Path:
-        # IDs may originate in CLI arguments: never allow path traversal.
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", experiment_id):
-            raise ValueError("invalid experiment ID")
-        path = self.root / "experiments" / experiment_id
-        path.mkdir(parents=True, exist_ok=True)
-        return path
+def unique_directory(root: Path, prefix: str = "") -> Path:
+    from datetime import datetime, timezone
+    path = root / f"{prefix}{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{uuid4().hex[:10]}"
+    path.mkdir(parents=True, exist_ok=False)
+    return path

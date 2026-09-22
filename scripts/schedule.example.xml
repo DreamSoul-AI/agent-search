@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Agent benchmark experiment. Replace path placeholders before importing.</Description></RegistrationInfo>
+  <Triggers><TimeTrigger><Repetition><Interval>PT1H</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2026-09-22T09:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger></Triggers>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings>
+  <Actions><Exec><Command>REPLACE_PYTHON_EXE</Command><Arguments>-X utf8 "REPLACE_FRAMEWORK_ROOT\scripts\scheduled_run.py" "REPLACE_MANIFEST_PATH" --output-root "REPLACE_OUTPUT_ROOT" --max-resumes 3</Arguments><WorkingDirectory>REPLACE_FRAMEWORK_ROOT</WorkingDirectory></Exec></Actions>
+</Task>

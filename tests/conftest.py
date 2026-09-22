@@ -1,0 +1,70 @@
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+import yaml
+
+
+@pytest.fixture
+def endpoint():
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append(body)
+            if "wait_once" in str(body["messages"]) and sum("wait_once" in str(c["messages"]) for c in calls) == 1:
+                time.sleep(3)
+            if body.get("tools") and not any(m["role"] == "tool" for m in body["messages"]):
+                message = {"role": "assistant", "content": None, "tool_calls": [{"id": "add-call", "type": "function", "function": {"name": "add", "arguments": '{"a":17,"b":25}'}}]}
+                finish = "tool_calls"
+            else:
+                message, finish = {"role": "assistant", "content": "42"}, "stop"
+            data = json.dumps({"id": f"reply-{len(calls)}", "object": "chat.completion", "created": 1,
+                               "model": body["model"], "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+                               "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", calls
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+@pytest.fixture
+def make_manifest(tmp_path):
+    def make(*, agent="tests.plugins:create_agent", params=None, samples=None, repetitions=2, variants=1, base_url="http://127.0.0.1:9/v1", tools="agentexp.tools:empty"):
+        data = tmp_path / "tasks.jsonl"
+        data.write_text("\n".join(json.dumps(s) for s in (samples or [{"id": "one", "input": "answer", "target": "42"}, {"id": "two", "input": "answer again", "target": "42"}])) + "\n", encoding="utf-8")
+        config = {"name": "test", "variants": [{"id": f"v{i}", "agent": agent, "agent_params": params or {},
+                  "model": {"type": "openai_compatible", "model_name": "test-model", "base_url": base_url},
+                  "tools": {"factory": tools}} for i in range(variants)],
+                  "benchmarks": [{"name": "tiny", "factory": "agentexp.benchmarks:json_task", "params": {"path": str(data)},
+                                  "score": {"scorer": "exact", "metric": "mean"}}],
+                  "execution": {"concurrency": 2, "repetitions": repetitions, "timeout_seconds_per_task": 5,
+                                "max_turns_per_task": 5, "budget": {"max_tokens_per_task": 1000}},
+                  "metrics": {"pass_k": [1, repetitions] if repetitions > 1 else [1]},
+                  "output": {"root": str(tmp_path / "results")}}
+        if variants > 1:
+            config["comparisons"] = [{"baseline": "v0", "variants": [f"v{i}" for i in range(variants)]}]
+        path = tmp_path / "experiment.yaml"
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        return path, config
+    return make

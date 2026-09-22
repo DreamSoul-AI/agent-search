@@ -1,2 +1,0 @@
-# Use Python 3.12: upstream editdistance has no Windows Python 3.13 wheel.
-evalscope==1.12.0

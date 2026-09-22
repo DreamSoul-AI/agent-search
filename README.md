@@ -1,264 +1,207 @@
 # Agent Benchmark Evaluation Framework
 
-独立的 Agent 评测实验包。通过配置选择 Agent、Benchmark 和 Metric，直接运行 Inspect AI / Inspect Harbor / EvalScope 已有的评测定义；本框架管理实验冻结、运行记录、对比和标准报告。自定义 Benchmark 也可以通过插件接入。
+独立的 Agent 评测实验框架。以 Inspect AI 为唯一的样本执行引擎，通过薄适配器连接 Agent、Benchmark 和自定义 Metric，保存冻结配置、原始轨迹与可重建报告。
 
-不启动 DreamArk 主程序，不使用产品数据库，不修改现有 Python 或桌面应用依赖。默认数据写入当前目录的 `.agentexp/`，可以通过 `--root` 指定其他位置。
+本目录不依赖 DreamArk 的运行入口，也不修改现有 Agent。首版采用 `per_sample`：每题、每个 epoch 都重新创建 Agent 和工作区，适合先比较普通 Agent 与 Lifelong Agent 在同一独立任务协议下的表现。
 
 ## 安装与运行
 
-Python 3.11 及以上。在本目录执行：
+在本目录创建独立环境。已经为当前工作区建立了 `.venv`，不与仓库的产品环境混用。
 
 ```powershell
+cd agent_benchmark
 python -m venv .venv
-.venv\Scripts\python -m pip install -e ".[test,openai]"
-.venv\Scripts\agentexp list agents
-.venv\Scripts\agentexp validate examples/smoke.yaml
-.venv\Scripts\agentexp run examples/smoke.yaml
+.venv\Scripts\python.exe -m pip install -c constraints-windows-py313.txt -e ".[test,benchmarks]"
+.venv\Scripts\python.exe -X utf8 -m agentexp validate configs/example_experiment.yaml
 ```
 
-Linux/macOS 使用 `.venv/bin/python` 和 `.venv/bin/agentexp`。Windows 下如果直接调用 Inspect 或运行测试，使用 `python -X utf8`；框架启动的工作进程已启用 UTF-8。
+`constraints-windows-py313.txt` 记录验收使用的 Windows / Python 3.13 依赖组合。其他系统可先 `pip install -e ".[test]"`，重新完成接入测试后冻结该环境。`benchmarks` 是 GSM8K 所需的可选依赖；只使用自定义 JSONL 数据时不必安装。
 
-`smoke.yaml` 使用 Inspect 自带 mock provider，验证执行、评分、用量、日志与报告通路。它不会正确回答示例题目，得分为 0 是正常结果；这不是模型性能测试。
-
-### 运行现成 Benchmark
-
-现成 Benchmark 通过上游原生入口加载，不需要在本框架逐个注册，也不需要先转成我们的 JSONL。数据下载、环境准备、任务执行和评分沿用所选 Benchmark 的实现；数据授权、Docker、模型服务等前置条件仍需满足。
-
-选择需要的底座安装到独立环境，保持依赖隔离。在本目录执行：
+示例清单使用 `http://127.0.0.1:8080/v1` 和 `local-model`。先将它们改为自己的 OpenAI 兼容 Chat Completions 端点与模型名；有认证时只填写 `api_key_env` 环境变量名。`validate` 不请求推理，但标准 Benchmark 准备阶段可能下载数据。
 
 ```powershell
-# Inspect Evals 与 Inspect Harbor：使用 Python 3.12 或以上
-python -m venv .venv-inspect
-.venv-inspect\Scripts\python -m pip install -r requirements-inspect.txt
-
-# EvalScope：此 Windows 安装组合使用 Python 3.12
-py -3.12 -m venv .venv-evalscope-py312
-.venv-evalscope-py312\Scripts\python -m pip install -r requirements-evalscope.txt
+.venv\Scripts\python.exe -X utf8 -m agentexp run configs/example_experiment.yaml
+.venv\Scripts\python.exe -X utf8 -m agentexp resume eval_results/<run_id>
+.venv\Scripts\python.exe -X utf8 -m agentexp report eval_results/<run_id>
+.venv\Scripts\python.exe -X utf8 -m agentexp report eval_results/<run_a> eval_results/<run_b> --output comparison_reports/<new_name>
 ```
 
-依赖文件记录了实际验证过的版本组合。Inspect Harbor 所需的 OpenAI SDK 与核心环境版本不同，因此通过 `benchmark.python` 选择独立解释器，不混装或跳过依赖检查。Linux/macOS 将示例中的解释器改成对应的 `bin/python`。
+当前固定版本的 Inspect 在 Windows 非 UTF-8 默认编码下无法读取部分模型元数据，因此显式使用 `-X utf8`。也可以仅在评测终端设置 `$env:PYTHONUTF8="1"` 后使用 `.venv\Scripts\agentexp.exe`；不要为此修改产品代码或全局 Python 设置。
 
-```powershell
-.venv\Scripts\agentexp catalog inspect inspect_evals --python .venv-inspect\Scripts\python.exe
-.venv\Scripts\agentexp catalog inspect inspect_harbor --python .venv-inspect\Scripts\python.exe
-.venv\Scripts\agentexp catalog evalscope --python .venv-evalscope-py312\Scripts\python.exe
-.venv\Scripts\agentexp validate examples/inspect-gsm8k.yaml
-.venv\Scripts\agentexp run examples/inspect-gsm8k.yaml
-```
-
-`catalog` 展示已安装上游库提供的定义，不是允许名单。安装其他上游任务包或使用本地任务文件后，同样可以通过配置运行。
-
-| 配置 | 用途 |
-|---|---|
-| [`inspect-gsm8k.yaml`](examples/inspect-gsm8k.yaml) | `inspect_evals/gsm8k`，上游自动加载数据；mock 模型、小样本、零样本提示，验证通路。 |
-| [`evalscope-gsm8k.yaml`](examples/evalscope-gsm8k.yaml) | EvalScope 原生 `gsm8k`，使用其数据加载和评分；mock 模型。 |
-| [`inspect-deepswe.yaml`](examples/inspect-deepswe.yaml) | `inspect_harbor/datacurve_deep_swe_1_1`，使用任务自带 Agent 和容器评测流程；运行前配置模型并启动 Docker。此配置不是 Lifelong 接入声明。 |
-
-通用配置对应关系：
-
-| 字段 | Inspect | EvalScope |
-|---|---|---|
-| `benchmark.backend` | `inspect` | `evalscope` |
-| `benchmark.plugin` | 上游任务名或 `tasks.py@task_name` | 上游注册的 Benchmark 名 |
-| `benchmark.parameters` | Task 工厂参数 | 该 Benchmark 的 `dataset_args` |
-| `benchmark.options` | `eval_async` 原生选项，如 `limit`、`sample_id` | `TaskConfig` 原生选项，如 `limit`、`dataset_hub` |
-| `benchmark.python` | 安装任务包及 Agent 的解释器 | 安装 EvalScope 及扩展的解释器 |
-| `agent.plugin: native` | 保留 Task 原本的 Solver / Agent | 保留 Benchmark 原本的执行方式 |
-
-配置中的任务文件、Solver 文件、解释器路径相对 YAML 文件解析。原生数据集的 split、revision 等须通过其原生参数设置；顶层 `benchmark.split` 是自定义插件的字段。Inspect 的 `benchmark.version` 不替代上游数据版本，应固定依赖并使用任务支持的版本参数。验证检查配置、依赖和能力边界，运行时由上游完成数据和环境准备；依赖缺失或上游不接受参数会明确失败。
-
-参考上游：[Inspect Evals](https://inspect.aisi.org.uk/evals/)、[Inspect Harbor](https://github.com/meridianlabs-ai/inspect_harbor)、[EvalScope](https://evalscope.readthedocs.io/en/latest/get_started/basic_usage.html)。
-
-实际模型使用 `examples/comparison.yaml`：修改 `shared.model.id` 和 `base_url`。本地兼容服务使用 `openai-api/local/<模型 ID>`，凭据放在 `LOCAL_API_KEY`；无鉴权服务也需设置一个本地占位值。`api: chat_completions` 或 `responses` 明确指定接口，`auto` 使用底座默认选择。`openai/...` 用于 OpenAI 模型，具有相应模型的参数处理规则；其他服务参照 [Inspect Provider 文档](https://inspect.aisi.org.uk/providers.html)，按要求安装 SDK 和设置环境变量。不会自动加载仓库根目录 `.env`。先使用小任务集验证，再扩大规模。
-
-```text
-agentexp --root .agentexp status <experiment-id>
-agentexp --root .agentexp cancel <experiment-id>
-agentexp --root .agentexp resume <experiment-id>
-agentexp --root .agentexp report <experiment-id>
-agentexp --root .agentexp compare <experiment-a> <experiment-b>
-```
-
-`run` 在前台调度；`cancel` 写入持久化请求，由正在运行的调度器停止工作进程。调度器不在线时，`resume` 会处理该请求。`plan` 只冻结实验、不执行，可用于先检查完整规格。一个实验只允许一个调度器持有锁。
-
-Python API 与 CLI 使用同一套实现：
+Python 调试入口与 CLI 共用同一实现，适配器中可以直接下断点：
 
 ```python
-from agentexp.api import Framework
+from agentexp.runner import run_experiment
 
-framework = Framework(".agentexp")
-validation = framework.validate("examples/smoke.yaml")
-experiment = framework.run("examples/smoke.yaml")
-snapshot = framework.report(experiment["id"])
-print(snapshot["paths"]["markdown"])
+if __name__ == "__main__":
+    run_dir, exit_code = run_experiment("configs/example_experiment.yaml")
+    print(run_dir, exit_code)
 ```
 
-## 实验、执行和证据
+IDE 中同样给解释器添加 `-X utf8`。同一清单的执行、恢复和调度共用跨进程锁。
 
-```mermaid
-flowchart LR
-    Config[实验配置] --> Plan[校验与冻结]
-    Plan --> Native[完整原生评测 / 每个 Variant 一个运行]
-    Plan --> Custom[自定义 Benchmark / Trial 调度]
-    Native --> Inspect[Inspect AI / Inspect Evals / Inspect Harbor]
-    Native --> EvalScope[EvalScope]
-    Custom --> Worker[独立 Attempt 工作进程]
-    Agent[原生 Agent / 自定义 Agent] <--> Inspect
-    Agent <--> EvalScope
-    Agent <--> Worker
-    Inspect --> Logs[上游评分 / 原始日志 / 报告]
-    EvalScope --> Logs
-    Worker --> Logs
-    Logs --> Ledger[统一 Trial / Attempt / 证据账本]
-    Ledger --> Metric[Metric 插件]
-    Metric --> Report[不可变 JSON / Markdown 报告]
-    Logs --> Report
-```
+## 实验配置
 
-- 原生评测保留完整 Task 流程、评分器、重复规则和官方汇总。每个 Variant 使用独立进程，底座负责题目并发；完成后把原始样本和事件映射到 Trial / Attempt。运行中查看原生日志，`status` 查看底座运行状态。官方汇总单独保存，多指标没有明确主分数时不强行合并成一个分数。
-- 自定义插件路径中，每个 Attempt 使用独立进程和日志目录。实际模型请求、工具动作、人工事件持续写入 SQLite；汇总使用实际调用证据，不叠加底座汇总量。
-- 任务答案不交给 Agent。Agent 只接收 `TaskInput`，Benchmark 保存参考资产并负责判分。插件是可信 Python 代码，进程隔离不构成恶意代码安全沙箱。
-- 自定义插件默认每个 Trial 使用独立 Agent 状态和新环境。`inherit_per_sequence` 按任务 `sequence/position` 串行提交状态，Variant 和重复之间隔离；整个序列从指定初态重复。原生路径目前要求逐题隔离，不把上游逐题重复解释为 Lifelong 序列重复。
-- 自定义路径中，Agent 完成后先保存输出再评分；评分失败可以恢复评分。原生路径使用上游评分过程，保存已完成的原生结果；恢复时可补导入和报告，已经开始的原生运行不会自动重跑。
-- 自定义路径可配置 `max_infra_retries`，只重试 `InfrastructureError`，且要求 Benchmark 允许、安全初态可重建。原生路径不进行框架级重试。所有已记录的用量和日志保留。
-- 调度器重启先核对 PID 和创建时间，避免重复派发仍运行的工作。执行结果或外部副作用不明确时标记 `unknown`，不会自动重放，也不会推进依赖状态。需要人工核实原始证据；另建实验不等于确认旧执行已停止。
-- 报告冻结配置、任务、实现版本及源码摘要、事件、指标算法、日志标识和文件摘要。每次生成新报告，历史文件不覆盖。缺失指标标为 `unavailable`，部分计量标为 `partial`。
+完整字段见 [设计文档](../docs/Agent评测实验框架设计文档.md)，可运行结构见 [示例清单](configs/example_experiment.yaml)。未知字段、无效预算、重复 ID、不能对齐的受控变量会在准备阶段拒绝。
 
-## 接入 Agent、Benchmark、Metric
-
-公共契约在 [`contracts.py`](src/agentexp/contracts.py)，现成实现见 [`builtins.py`](src/agentexp/builtins.py)。插件通过 Python entry points 注册，新增插件无需修改执行器：
-
-```toml
-[project.entry-points."agentexp.agents"]
-my_agent = "my_package:MyAgent"
-
-[project.entry-points."agentexp.benchmarks"]
-my_benchmark = "my_package:MyBenchmark"
-
-[project.entry-points."agentexp.metrics"]
-my_metric = "my_package:MyMetric"
-```
-
-工厂接收 YAML `parameters`；未知插件、版本不符、能力不足在预检时报错。能力声明须与实际实现一致，特别是外部调用、工具控制、用量覆盖和状态恢复。
-
-Agent 实现 `async run(context) -> AgentResult`。调用 `context.generate/complete` 使用受控模型；调用 `context.act` 使用允许的环境动作。`context.budget/cancelled()` 提供预算及取消请求，Agent 可见环境只开放观察和动作，不开放评分用私有快照。外部 Agent 可以封装自己的调用，但不能声明框架实际无法确认的变量和观测能力。CLI、HTTP、容器等传输由相应插件实现，核心不预设其生命周期。
-
-### 在原生 Benchmark 中选择 Agent
-
-Inspect 支持三种用法：保留任务自带 Agent（`native`）；指定原生 Solver（`inspect`）；使用上面的通用 Agent 插件（如 `my_agent`）。插件须安装到 `benchmark.python` 指向的环境。替换 Solver 保留 Task 的 setup、沙箱和评分器；原 Solver 内部声明的工具不会自动迁移，应在新 Solver 中声明，或为通用 Agent 显式配置：
+新增候选变体时，复制基线的模型、生成参数和工具配置，替换 `agent`、`agent_params`，再声明比较组：
 
 ```yaml
-variants:
-  - id: candidate
-    agent: {plugin: my_agent, parameters: {}}
-shared:
-  model: {id: openai-api/local/local-model, base_url: "http://127.0.0.1:8000/v1"}
-  tools:
-    inspect:
-      - plugin: inspect_ai.tool:bash
-        parameters: {timeout: 300}
+comparisons:
+  - baseline: react
+    variants: [react, lifelong]
+    controlled: [model, generation, tools, benchmarks, execution, state_policy, intervention]
 ```
 
-工具通过上游公共工厂创建，在 Task.setup 后加入；可用范围仍由 Benchmark 的沙箱和环境决定。自行声明了工具的原生 Solver 则使用：
+路径相对 YAML 文件解析，参数中 `path`、`file`、`*_path`、`*_file` 按路径处理。`limit` 选择基准固定顺序的前 N 题。数据、顺序、评分参数、插件源码指纹、依赖版本、有效生成参数和可获得的模型权重指纹进入冻结快照。初态目录复制到本次运行的 `initial_state/`，每轮再从这份副本创建工作区。
 
-```yaml
-agent:
-  plugin: inspect
-  parameters:
-    solver: my_solvers.py@my_solver
-    args: {}
+模型缓存关闭；`max_retries`、`timeout`、`max_connections` 由 execution 设置，不能在 generation 中重复覆盖。Token 上限按调用结算后的实际用量检查，当前调用可能越过阈值；经 `context.model` 的下一次生成会在轮次预算耗尽时被阻止。请求重试不增加独立重复次数。
+
+## 接入 Agent
+
+入口是可导入的 `module:create_agent`，无需继承框架基类。实现示例见 [ReAct](src/agentexp/solvers/react.py)。
+
+```python
+from agentexp.solvers import AgentResult
+
+class MyAdapter:
+    evidence_capabilities = {
+        "model_calls": "complete", "tool_events": "complete", "intervention": "complete"
+    }
+
+    def __init__(self, params):
+        self.params = params  # 构造时不建立资源
+
+    async def run(self, context):
+        # 仅在确认本轮所有调用都经过观测路径时，声明运行证据完整。
+        for category in self.evidence_capabilities:
+            context.mark_evidence(category, "complete", "All calls use the injected context")
+        output = await context.model.generate(context.messages)
+        return AgentResult([*context.messages, output.message], output)
+
+    async def aclose(self):
+        pass  # 幂等关闭会话、连接和自身子进程；异常、取消路径也会调用
+
+def create_agent(*, params):
+    return MyAdapter(params)
 ```
 
-EvalScope 使用其原生 AgentStrategy / AgentRunner 接口；扩展模块在底座环境安装后由 `imports` 加载。例如原生 ReAct：
+`context` 提供输入消息副本、模型、工具、`sample_id`、`epoch`、独立 `workspace`；不提供参考答案、Scorer 或 TaskState。工具调用用 Inspect 的 `execute_tools()` 或已验证的 Bridge，以保留调用与结果。最终消息须与 `ModelOutput` 一致。
 
-```yaml
-agent:
-  plugin: native
-  parameters:
-    agent_config: {mode: native, strategy: react, max_steps: 20}
+`evidence_capabilities` 是接入能力声明；本轮完整性另用 `mark_evidence(category, status, reason)` 确认。没有确认的指标保留缺口，比较组要求的证据不完整时停止后续单元。黑盒 Agent 必须如实声明不可观测项；仅有最终答案不能声称完整轨迹。适配器不得私自更换受控模型、参数、工具或携带跨样本可变状态。
+
+补充事件用 `context.emit_event(kind, payload, call_id=...)`，写入同一个 Inspect transcript。产物先写到工作区，再调用 `context.artifact(path)` 导出引用；工作区会在评分之后清理。文本产物和原生日志中的已知凭据会脱敏；截图、其他二进制产物以及外部程序自身日志的脱敏由适配器负责。
+
+同进程取消要求 Agent 配合异步取消。包装器给 `aclose()` 10 秒清理时间；阻塞事件循环或吞掉取消信号的实现需要可终止的进程 / 沙箱适配器。Python 上下文隔离不是不可信代码的安全沙箱；有文件修改或代码执行能力的 Benchmark 应声明 Inspect sandbox，不能把仓库根目录作为 Agent 的可写环境。外部进程与沙箱适配还须验证崩溃后资源恢复，不能仅凭工厂可导入就投入长期运行。
+
+## 接入 Benchmark
+
+工厂必须由 Inspect `@task` 注册，签名为：
+
+```python
+def benchmark(params, agent, agent_params, tools, frozen_data, runtime) -> Task:
+    ...
 ```
 
-自定义 Runner 改用 `agent_config: {mode: external, framework: <已注册 Runner>, environment: <已注册环境>}`，并在 `parameters.imports` 列出注册模块。外部 Runner 的模型调用未必经过底座，因此需要明确设置 `requirements: {controlled_variables: [], hard_limits: []}`，不能当作已证明模型一致的受控比较。部分 Benchmark 有自己的 Agent 执行循环；若上游无法应用指定的 Agent 替换，预检会拒绝，避免实际运行成另一个 Agent。
+工厂保留原任务的准备、提示词、环境和评分协议，然后调用 `agentexp.benchmarks.bind_task(...)` 装配统一 Solver。协议必需工具通过 `required_tools` 传入；不能与变体工具重名。`success_values` / `failure_values` 明确二值成功语义，其他分数不会擅自阈值化。指定的 Scorer 和 scalar Metric 必须由 Task 声明，指标构造参数随快照保存。首版支持 `mean/max/median/mode` epoch reducer；多分量评分应先在基准适配器中明确要报告的标量口径。
 
-当前未新增 Lifelong 专属包装，也没有改动产品的下三层和 Lifelong ReAct。后续可用现有 Agent 对接上述接口，先核对实际模型、工具、评分和日志，再进行性能比较。
+主指标的单位与优化方向通过 `bind_task(metric_semantics={"accuracy": {"unit": "ratio", "direction": "maximize"}})` 声明。未声明时仅展示成绩，不猜测损失、误差等指标的优化方向，也不将其纳入差异或 Pareto 计算。比例指标的绝对差异使用百分点。
 
-Benchmark 提供 Task 列表、环境工厂和评分器，可按自身协议提供 `aggregate`。环境实现初始化后的观察、动作、终态和清理；如需在人工等待后保留已发生的操作，须额外提供 `restore(snapshot)`。Agent 的状态检查点不能代替环境检查点。
+`frozen_data` 非空时必须用其数据及协议重建任务，不能重新选择题目。框架提供 `use_frozen_dataset()`；复杂任务还应保存可重建的准备参数。工厂入口及参数进入原生日志，支持新进程中的 `eval_retry()`。
 
-评分器可选声明 `score(..., *, context)`，通过裁判上下文调用同一受控模型；实际提示、参数、调用与用量按 `judge` 独立归属，不混进 Agent 开销。裁判不能通过该上下文修改环境、Agent 状态或发起人工请求。
+内置接入：
 
-Metric 声明版本、所需证据、单位、方向、层级、缺失规则与聚合方法，`compute(evidence)` 返回带 `value/status` 的 JSON。安装新指标后执行：
-
-```text
-agentexp report <experiment-id> --metric my_metric
-```
-
-它只重算已有证据，并保留原实验指标。新的指标定义和源码摘要进入新报告；证据不足不会重跑 Agent 补数据。输出可以是结构化数据；内置标量聚合支持 sum/mean/min/max，其他聚合由指标结果表达。
-
-## 内置组件
-
-| 组件 | 实现与边界 |
+| 工厂 | 数据与协议 |
 |---|---|
-| `direct` | 单次受控模型调用。 |
-| `react` | 直接复用 Inspect 原生 `react(submit=False)`，通过 Context 连接模型和工具；无工具调用的最终回答结束任务。 |
-| `jsonl` | 自定义文本题；字段 `id/input/target`，可选 `split/sequence/position`；去除首尾空白后按字符串精确评分。 |
-| `gsm8k` | 本地固定版本 GSM8K JSONL；保留原项目 `####` 答案提取与字符串匹配口径，使用零样本提示。限定 `train/test`，不允许跨题状态继承。 |
-| `counter` | 本地交互环境：`add` 动作修改计数器，评分检查终态而非 Agent 的文字声明。 |
-| 内置 Metric | benchmark_score、token_usage、cost、runtime、human_intervention。 |
+| `agentexp.benchmarks:json_task` | 自定义 JSON / JSONL，`params.path`、可选 `version`；`exact` + `mean` |
+| `agentexp.benchmarks:gsm8k` | `inspect-evals==0.21.0` 官方 GSM8K，`fewshot/fewshot_seed/shuffle_fewshot`；保留官方提示词及 `match(numeric=True)`，选择 `match` + `accuracy` |
 
-优先使用原生 GSM8K 示例自动加载数据。旧的 `gsm8k.yaml` 保留为本地固定数据文件用法，路径和提交号由使用者配置；不是所有 Benchmark 都必须手动准备文件。小样本结果只代表所选任务，不作为完整标准测试集成绩。
+GSM8K 首次准备可能下载官方固定 revision 的数据；执行与恢复使用冻结数据及提示词，不再次下载。官方 Solver 结构发生变化时适配器会拒绝运行，需重新验证。接入协议测试使用小型内存数据，未生成官方全量成绩。
 
-已有配置迁移：`react` 版本改为 `1.1`，模型须支持原生工具调用；删除多余的 `dreamark_react` 插件。旧实验仍可读取和导出已有证据，源码发生变化的未完成实验须另建，避免把不同实现混进同一实验。
+## 自定义指标与人工介入
 
-## 预算、人工介入与调度
+配置 `metrics.custom` 中的 `name`、`function`、`params` 和 `required_evidence`。函数只能读取已有证据：
 
-以下人工等待、框架基础设施重试和严格本地期限适用于自定义插件路径。原生路径默认 `hard_limits: []`、`human_intervention: forbid`；不具备通用人工检查点，也不能通过停止本地进程确认远程沙箱已停止。Inspect 的执行期限和逐题 Token 限制交给底座；EvalScope 的 `execution.timeout_seconds` 不代表整题墙钟超时，应配置上游 Runner / generation / Benchmark 支持的原生限制。未观测到的用量、耗时或人工介入显示为未知。
+```python
+def metric(*, evidence, params):
+    rows = evidence["results"]
+    return {"value": len(rows), "unit": "rounds", "direction": "none",
+            "sample_count": len(rows)}
+```
 
-`requirements.hard_limits: [timeout]` 表示受控本地工作进程的执行期限；可能发生外部副作用而无法确认停止的插件会被拒绝。中断时尚未返回的远程模型用量仍可能未知，报告保留这一状态。
+证据包含冻结清单、逻辑结果、实际尝试、模型调用和产物引用，为只读嵌套结构。指标返回单位、方向和样本数 / 分母；不可用时返回 `value=None` 和 `reason`。缺证据或实现指纹变化时不执行该指标。需要模型裁判的逻辑放在 Scorer，不能藏在离线 Metric 中。
 
-Token 预算使用供应方调用后的计量：达到阈值后停止后续调用/派发，在途请求可能超额。这不满足严格的预留式预算，因此 `hard_limits` 包含 `budget` 时预检拒绝执行。没有可核验的输入计量和输出预留能力时，不承诺绝不会超额。
+`intervention.policy: forbid` 会记录请求并立即返回不可用。`callback` 需要异步函数与超时，函数返回 `{"response": ..., "source": "human" | "automation" | "unknown"}`。只有明确收到真人响应才计入人工介入；报告分开列出自主、人工辅助和来源未知的覆盖与成绩。
 
-人工介入支持 `forbid`、`block_and_continue`、`record_and_continue`。Agent 必须通过 `context.ask_human` 请求；允许等待时先写可恢复检查点。等待释放执行槽，独立任务继续；请求、响应、等待时长分别记录。查阅事件后响应：
+## 结果与统计口径
+
+每次新实验产生独立目录；`report` 每次生成新版本，不触发 Agent 或推理请求。
 
 ```text
-agentexp respond <human-request-id> "response text"
+eval_results/<run_id>/
+  manifest.lock.json          # 配置、代码/依赖指纹与数据清单
+  run.json                    # 单元状态、进程身份、恢复次数和退出码
+  data/                       # 冻结样本与需要恢复的协议
+  initial_state/              # 可选初态副本
+  logs/<variant>/<benchmark>/ # Inspect 原生 .eval
+  services/                   # 托管模型日志、属性、启动耗时及进程身份
+  artifacts/                  # 导出产物
+  reports/<report_id>/        # report.md 与 report.json
 ```
 
-正在运行的调度器会接续检查点；没有调度器时再执行 `resume`。等待到 `human_timeout_seconds` 到期后结束该 Trial。人工辅助结果及继承其状态的后续结果单独标记。
+报告按基准和数据指纹分表，保留每题每轮成绩、互斥终止状态、覆盖率、完整 / 子集指标、单位、方向和证据链接。Pass@k 表示至少一次成功，Pass^k 表示 k 次全部成功；恢复改变独立性时不混入这两个指标。部分成绩的差异在共同可计算题目上重新计算，并标为描述性子集结果；不能对齐的其他指标显示 N/A。
 
-周期配置示例：
+Token 和模型 API 费用按实际调用 ID 去重，并区分 Agent / Evaluator。原始 usage 保存在调用证据中。请求重试或进程强制终止导致用量丢失时，总量为 Unknown，另列已知部分。收费端点没有费率时费用为 N/A；托管本地模型 API 费用为 0，不代表电力、硬件或工具服务免费。
 
-```yaml
-schedule:
-  interval_seconds: 86400
-  overlap: skip
-  pause_after_consecutive_infra_failures: 3
+费率 JSON 示例（每百万 Token；键为报告中的完整模型名）：
+
+```json
+{"currency":"USD","version":"your-price-snapshot","models":{
+  "openai-api/agentexp/your-model":{"input":1.0,"output":2.0,"cache_read":0.1,"cache_write":1.25}
+}}
 ```
 
-```text
-agentexp schedule create experiment.yaml
-agentexp schedule serve
-agentexp schedule status <schedule-id>
-agentexp schedule pause <schedule-id>
-agentexp schedule resume <schedule-id>
-```
+通过 `cost.billing_file` 引用。费用分账使用 native model event 位置区分 Agent 执行阶段与准备 / 评分阶段；异步外部调用需在适配器结束前收齐，否则不能声明完整观测。
 
-`serve` 是持久化调度器，需由操作系统服务或进程管理器保持运行；创建计划不自动安装系统服务。每次触发独立实验，支持 skip/queue；连续整场基础设施失败暂停，待核实执行暂停计划。暂停计划不取消当前实验。
+单题耗时、Agent 执行、准备和评分计时分别记录，未观测分项不补零。单元 throughput 分母为其执行墙钟时间；模型加载另存服务记录，整次首次运行墙钟包含加载和清理。强制中断的墙钟缺口、恢复等待不推算为实测耗时。
 
-## 指标与使用限制
+可选 `report ... --pareto primary tokens` 返回条件一致、所选指标完整且可优化的配置前沿。排除项保留在报告中；首版不做显著性检验或自动淘汰配置。
 
-- 内置 Cost 是配置费率估算的模型费用，按 Agent/state/judge 归属分开；不假装拥有供应方账单、工具费、环境资源费或历史记忆构建成本。费率键为 `input_per_million/output_per_million/cache_read_per_million/cache_write_per_million`，另填 `price_version/currency`。整场费用不完整时明确报告，不生成虚假的 Pareto 排名。
-- 独立任务对比先按 Task 合并重复；状态继承按完整序列重复作为统计单位。提供配对差异和条件允许时的 bootstrap 区间，同时保留失败分布和有效覆盖率，不自动宣称稳定收益。
-- 人工介入未被底座观测时，成绩单独列入“介入未知”组。EvalScope 原生缓存不单独保留原始题目输入；没有原始输入或冻结的本地数据摘要时，保留官方成绩和轨迹，但不把相同题号直接视为可配对的同一道题。远程数据应固定上游 revision，以便复现。
-- 本地模型性能比较应在 `shared.resources` 记录硬件、推理后端、量化、预热、缓存及资源分配条件。框架记录并发和运行顺序，不负责 GPU 配额管理。
-- `model.id/base_url/generation` 是当前的显式配置；不提供隐式模型别名注册表。未知配置字段直接报错。
-- 事件和报告按字段过滤常见凭据并留下 `field-v1` 标记。私有账本中的执行配置、任务和状态按原值保存，避免脱敏改变恢复结果；自由文本、插件自写文件与底座原始日志也可能包含业务内容，不能直接当作可公开分享的数据。插件应在采集边界处理敏感内容，密钥使用供应方环境变量。
-- 现成 Benchmark 的范围由已安装上游提供方决定，核心不维护名字白名单。上游尚无定义的 Benchmark 仍需按其官方协议提供 Task / adapter；Agent 也须能使用该任务的输入、工具和环境。框架不会把未经支持的任意组合伪装成运行成功。
+## 托管本地模型
 
-## 开发验证
+设置 `AGENTEXP_LLAMA_SERVER` 为 `llama-server.exe` 路径，model 类型使用 `llama_cpp` 并提供 GGUF 路径。启动时验证端口、健康状态、模型别名和实际上下文大小，保存权重 / 服务文件指纹、属性和加载时间。模型服务只绑定 loopback。
+
+首版每个变体重启进程，并禁用 warmup、请求 prompt cache，以明确记录冷启动条件；同一变体的多个基准共用该服务。服务使用单 slot，清单并发仍控制 Inspect 在途样本和请求，不能把它解读为 GPU 并行度。框架只结束自己创建且 PID / 创建时间匹配的进程，已有端点不会被关闭。
+
+生命周期测试使用可控服务替身；真实 GGUF、GPU 卸载和特定 llama.cpp 构建仍需在部署机器小样本验收。
+
+## 无人值守与恢复
+
+操作系统调度调用 [scheduled_run.py](scripts/scheduled_run.py)，不需要常驻框架服务：
 
 ```powershell
-.venv\Scripts\python -m pip install -e ".[test]" -e tests/fixture_plugin
-.venv\Scripts\python -X utf8 -m pytest tests -q
+.venv\Scripts\python.exe -X utf8 scripts/scheduled_run.py configs/example_experiment.yaml --output-root eval_results --max-resumes 3
 ```
 
-`tests/fixture_plugin` 是独立安装的测试插件，覆盖跨进程发现、状态继承、基础设施故障、人工请求、自定义指标；不用于真实性能报告。原生底座测试使用真实库和本地 mock 模型；EvalScope 专属测试在其独立环境中安装测试依赖后运行。验收范围和结果见 [VALIDATION.md](VALIDATION.md)。
+部署时使用绝对路径、固定输出根目录。每次触发先检查锁和旧运行：未结束且旧进程已退出时恢复原快照；没有未结束运行才新建实验。已结束错误单元不会自动重跑；取消、清理异常、恢复不兼容或恢复次数达到上限会停止自动执行，处理后显式 `resume` 或 `run`。
+
+[Windows 调度模板](scripts/schedule.example.xml) 使用每小时触发、忽略重入、最多三次操作系统异常重启。替换其中四个路径占位符后手动导入任务计划程序；本项目不会自动注册系统任务。不同清单如果共享同一个托管模型端口 / GPU，应在任务计划中串行安排。
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 执行及报告成功；低分不属于执行错误 |
+| 1 | 运行结束，含执行错误、未执行单元或报告失败 |
+| 2 | 配置、依赖、恢复或清理问题，停止自动执行 |
+| 3 | 锁被占用，本次跳过 |
+| 130 | 用户取消，停止自动执行 |
+
+恢复复用已完成样本，保留历史错误、重复尝试和用量。它恢复到样本边界，不恢复任意 Agent 的内部执行位置。依赖 / 实现指纹变化、日志损坏、资源状态无法确认时明确失败，不静默另建实验。
+
+## 验证
+
+```powershell
+.venv\Scripts\python.exe -X utf8 -m pytest tests -q
+.venv\Scripts\python.exe -m pip check
+```
+
+测试范围和当前验证边界见 [VALIDATION.md](VALIDATION.md)。首次接入实际 Agent、标准任务或模型服务后，都需要验证输入输出、工具、官方评分、证据完整性、状态隔离以及异常 / 取消 / 崩溃恢复，再扩大实验规模。

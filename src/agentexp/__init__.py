@@ -1,3 +1,3 @@
-"""Agent experiment public API. Importing this package does not start any service."""
+"""Independent Agent experiments. No dependencies on DreamArk application code."""
 
 __version__ = "0.1.0"
