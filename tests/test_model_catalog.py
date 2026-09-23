@@ -14,7 +14,7 @@ CATALOG = Path(__file__).resolve().parents[2] / "python/dreamark/backend/module/
 
 def test_catalog_lists_only_chat_models():
     models = catalog_models(CATALOG)
-    assert models["Qwen3.8-27B-UD-IQ3_S"]["kind"] == "LLM"
+    assert models["Qwen3.8-27B-UD-IQ3_S"]["kind"] == "VLM"
     assert models["Qwen3.6-35B-A3B-UD-Q4_K_M"]["kind"] == "VLM"
     assert models["cloud-openrouter-xiaomi-mimo-v2.5"]["kind"] == "VLM"
     assert "codex-default" not in models
@@ -25,11 +25,15 @@ def test_qwen_catalog_startup_and_generation_match(make_manifest, tmp_path):
     path, raw = make_manifest()
     weight = tmp_path / "Qwen3.8-27B-UD-IQ3_S.gguf"
     weight.touch()
+    projector = tmp_path / "mmproj-F16.gguf"
+    projector.write_bytes(b"projector")
     raw["variants"][0]["model"] = {"catalog": {"path": str(CATALOG), "variant": weight.stem, "model_root": str(tmp_path)}}
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     manifest = load_manifest(path)
     model = manifest.variants[0].model
     args = server_arguments(model, "llama-server")
+    assert model.modalities == ["text", "image"]
+    assert args[args.index("--mmproj") + 1] == str(projector)
     assert args[args.index("--ctx-size") + 1] == "65536"
     for key, value in {"flash-attn": "on", "cache-type-k": "q4_0", "cache-type-v": "q4_0",
                        "spec-type": "draft-mtp", "spec-draft-n-max": "2", "threads": "20", "batch-size": "512"}.items():

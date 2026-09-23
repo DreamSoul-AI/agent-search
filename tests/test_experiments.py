@@ -154,13 +154,15 @@ def test_process_restart_reuses_completed_samples(make_manifest, endpoint, monke
     url, requests = endpoint
     path, config = make_manifest(agent="agentexp.solvers.react:create_agent", base_url=url, repetitions=1,
         samples=[{"id": "one", "input": "answer", "target": "42"}, {"id": "two", "input": "wait_once", "target": "42"}])
-    config["execution"]["concurrency"] = 1
+    # Cold SDK imports must not turn crash recovery into a task-timeout test.
+    # The parent still bounds startup and resume waits below.
+    config["execution"].update(concurrency=1, timeout_seconds_per_task=None)
     if transport == "litellm":
         config["variants"][0]["model"].update(type="litellm", model_name="openai/test-model", api_key_env="TEST_LITELLM_KEY")
     rewrite(path, config)
     process = subprocess.Popen([sys.executable, "-X", "utf8", "-m", "agentexp", "run", str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while len(requests) < 2 and process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         assert len(requests) == 2, process.communicate(timeout=10)
@@ -174,7 +176,7 @@ def test_process_restart_reuses_completed_samples(make_manifest, endpoint, monke
     assert not read_json(run / "run.json")["ended"]
     partial = build_report([run])["tables"][0]
     assert partial["counts"]["completed"] == 1
-    resumed = subprocess.run([sys.executable, "-X", "utf8", "-m", "agentexp", "resume", str(run)], capture_output=True, text=True, encoding="utf-8", timeout=45)
+    resumed = subprocess.run([sys.executable, "-X", "utf8", "-m", "agentexp", "resume", str(run)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert resumed.returncode == 0, (resumed.stderr, read_json(run / "run.json"))
     assert len(requests) == 3  # one completed call copied, only interrupted sample rerun
     table = build_report([run])["tables"][0]

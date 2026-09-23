@@ -360,6 +360,13 @@ LiteLLM SDK 在 Inspect 的模型接口内运行，转换图片、工具、回�
 
 ## 验证
 
+PR 自动运行 `.github/workflows/ci.yml` 中的 `agent-benchmark-ci`，与后端
+`python-ci` 使用独立环境。该任务采用 Windows / Python 3.13 和
+`constraints-windows-py313.txt`，安装 `test,benchmarks,lifelong` 依赖后检查
+依赖一致性并运行本目录测试。暂不按改动路径过滤，以覆盖 Agent 内核或模型目录
+变化对适配器的影响。真实模型评测不在该任务中执行，Docker 专项测试保持关闭
+（`AGENTEXP_TEST_DOCKER=0`）。是否阻止合并由目标分支的 ruleset 单独配置。
+
 ```powershell
 .venv\Scripts\python.exe -X utf8 -m pytest tests -q
 .venv\Scripts\python.exe -m pip check
