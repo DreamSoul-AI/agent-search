@@ -261,62 +261,8 @@ def generate_report(run_paths, output=None, pareto_metrics=None):
         destination.mkdir(parents=True, exist_ok=False)
     else:
         destination = unique_directory(run_paths[0] / "reports")
-    lines = ["# Agent experiment report", "", "Scores, missing evidence and execution failures are reported separately.", ""]
-    groups = defaultdict(list)
-    for table in report["tables"]:
-        groups[(table["benchmark"], table["dataset_sha256"])].append(table)
-    for (benchmark, fingerprint), tables in groups.items():
-        names = list(dict.fromkeys(name for t in tables for name in t["metrics"]))
-        lines += [f"## {benchmark} · dataset {fingerprint[:12]}", "", "| Run / variant | " + " | ".join(names) + " |", "|---|" + "---:|" * len(names)]
-        for table in tables:
-            cells = []
-            for name in names:
-                metric = table["metrics"].get(name, {})
-                value = metric.get("value")
-                cells.append(f"{value:.6g}" if isinstance(value, (int, float)) else str(value) if value is not None else str(metric.get("status", "N/A")))
-            lines.append(f"| {table['run_id']} / {table['variant']} | " + " | ".join(cells) + " |")
-        lines.append("")
-    for table in report["tables"]:
-        lines += [f"## {table['benchmark']} · {table['run_id']} / {table['variant']}", "",
-                  f"Planned rounds: {table['planned']}; started: {table['started']}; statuses: {table['counts']}", "",
-                  f"Attempts and recovery: {table['attempt_counts']}", "",
-                  "| Metric | Value | Unit | Coverage / reason |", "|---|---:|---|---|"]
-        for name, metric in table["metrics"].items():
-            value = metric.get("value")
-            display = f"{value:.6g}" if isinstance(value, (float, int)) else str(value) if value is not None else metric.get("status", "N/A")
-            reason = metric.get("reason", "")
-            if "subset_value" in metric:
-                reason += f"; subset={metric['subset_value']}, coverage={metric.get('coverage')}"
-            lines.append(f"| {name} | {display} | {metric.get('unit', '')} | {str(reason).replace('|', '/')} |")
-        lines.append("")
-    lines += ["## Comparisons", "", "| Benchmark | Baseline | Candidate | Metric | Absolute delta | Conditions |", "|---|---|---|---|---:|---|"]
-    for comparison in report["comparisons"]:
-        for metric, delta in comparison["deltas"].items():
-            conditions = ', '.join(comparison['condition_differences']) or 'aligned'
-            if delta.get("subset"):
-                conditions += f"; common subset coverage={delta['coverage']:.1%} (descriptive only)"
-            lines.append(f"| {comparison['benchmark']} | {' / '.join(comparison['baseline'])} | {' / '.join(comparison['candidate'])} | {metric} | {delta.get('absolute', 'N/A')} | {conditions} |")
-    lines += ["", "## Evidence", "", "[Machine-readable report](report.json) contains frozen conditions, per-round evidence and metric denominators.", ""]
-    if report.get("pareto"):
-        lines += ["## Pareto analysis", "", "Only aligned conditions with complete comparable metrics are eligible.", ""]
-        for item in report["pareto"]:
-            lines.append(f"- {item['benchmark']} / {item['run_id']}: frontier={item['frontier']}; excluded (conditions, coverage or metric unavailable)={item['excluded']}")
-        lines.append("")
-    import os
-    for run in report["runs"]:
-        root = Path(run["path"])
-        paths = {"manifest.lock.json", "run.json"}
-        for table in report["tables"]:
-            if table["run_id"] == run["run_id"]:
-                paths.update(r["log"] for r in table["rows"] if r.get("log"))
-                paths.update(a["path"] for r in table["rows"] for a in r["artifacts"])
-        for path in sorted(paths):
-            try:
-                target = Path(os.path.relpath(root / path, destination)).as_posix()
-            except ValueError:
-                target = (root / path).as_uri()
-            lines.append(f"- [{run['run_id']}/{path}](<{target}>)")
-    (destination / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    from .markdown_report import render_markdown
+    (destination / "report.md").write_text(render_markdown(report, destination), encoding="utf-8")
     atomic_json(destination / "report.json", json_evidence(report))
     return destination
 
