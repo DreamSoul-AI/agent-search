@@ -8,6 +8,18 @@ from agentexp.markdown_report import (
 )
 
 
+def test_frozen_image_is_viewable_in_report(tmp_path):
+    from agentexp.markdown_report import question_markdown
+    import base64
+    uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII="
+    question = [{"role": "user", "content": [{"type": "text", "text": "What color?"}, {"type": "image", "image": uri}]}]
+    original = copy.deepcopy(question)
+    markdown = "\n".join(question_markdown(question, tmp_path))
+    assert "What color?" in markdown and "![题目图片]" in markdown and "base64" not in markdown
+    assert next((tmp_path / "images").iterdir()).read_bytes() == base64.b64decode(uri.split(",")[1])
+    assert question == original
+
+
 def info(kind, payload, call_id="call-1", time=1):
     return {"event": "info", "source": "agentexp", "timestamp": "2026-01-01T00:00:00Z",
             "data": {"kind": kind, "payload": payload, "call_id": call_id, "time": time}}
@@ -89,8 +101,8 @@ def minimal_report(root):
 def test_full_questions_counts_evidence_and_input_immutability(tmp_path):
     report = minimal_report(tmp_path)
     before = copy.deepcopy(report)
-    (tmp_path / "data").mkdir()
-    (tmp_path / "data/b.json").write_text(json.dumps({"samples": [
+    (tmp_path / "datasets").mkdir()
+    (tmp_path / "datasets/b.json").write_text(json.dumps({"samples": [
         {"id": r["sample_id"], "input": f"Complete task for {r['sample_id']}\nwith | and ``` fences"}
         for r in report["tables"][0]["rows"]]}), encoding="utf-8")
     markdown = render_markdown(report, tmp_path / "reports/new")
@@ -108,11 +120,15 @@ def test_full_questions_counts_evidence_and_input_immutability(tmp_path):
     assert "manifest.lock.json" in markdown and "report.json" in markdown
 
 
-def test_missing_native_log_does_not_prevent_rendering(tmp_path):
+def test_cached_details_survive_missing_native_log(tmp_path):
+    from agentexp.markdown_report import sample_detail
     report = minimal_report(tmp_path)
-    report["tables"][0]["rows"][0].update(log="missing.eval", sample_uuid="sample")
+    row = report["tables"][0]["rows"][0]
+    row.update(log="missing.eval", sample_uuid="sample")
+    row["detail"] = {**sample_detail(row), "final": "saved final answer"}
     markdown = render_markdown(report, tmp_path / "out")
-    assert "补充日志读取失败" in markdown
+    assert "saved final answer" in markdown
+    assert "补充日志读取失败" not in markdown
     assert "冻结题目数据不可读" in markdown
     assert "#### 4. pending" in markdown
 
@@ -137,13 +153,13 @@ def test_verifier_assertions_are_read_from_sample_trial_only(tmp_path):
         "tests": [{"name": "correct_edges", "status": "failed", "message": "assertion failed",
                    "trace": "test source\n> assert actual == expected\nE AssertionError: reversed edge M -> R\nE expected R -> M"},
                   {"name": "file_exists", "status": "passed"}]}}))
-    evidence = verifier_evidence(tmp_path, {"terminal_bench_artifacts": "artifacts/ab-tb-exact"})
+    evidence = verifier_evidence(tmp_path, {"sandbox_artifacts": "artifacts/ab-tb-exact"})
     assert evidence["summary"]["failed"] == 1
     assert len(evidence["tests"]) == 1
     assert "reversed edge M -> R" in evidence["tests"][0]["assertion"]
     assert "expected R -> M" in evidence["tests"][0]["assertion"]
     assert len(evidence["paths"]) == 2
-    assert "issue" in verifier_evidence(tmp_path, {"terminal_bench_artifacts": "../outside"})
+    assert "issue" in verifier_evidence(tmp_path, {"sandbox_artifacts": "../outside"})
 
 
 def test_success_and_unstarted_do_not_show_failure_or_empty_attempts(tmp_path):

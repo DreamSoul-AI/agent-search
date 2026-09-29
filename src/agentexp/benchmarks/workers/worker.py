@@ -160,6 +160,25 @@ async def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[2:3] == ["--task-info"]:
+        Task = importlib.import_module(f"{FRAMEWORK}.models.task.task").Task
+        if FRAMEWORK == "harbor":
+            from harbor.models.trial.config import TaskConfig
+            from harbor.tasks.client import TaskClient
+            config = TaskConfig.model_validate(json.loads(sys.argv[3]))
+            downloaded = asyncio.run(TaskClient().download_tasks(task_ids=[config.get_task_id()],
+                                      overwrite=config.overwrite, output_dir=config.download_dir))
+            path = downloaded.results[0].path
+        else:
+            path = Path(sys.argv[3])
+        task = Task(task_dir=path)
+        info = {"path": str(path), "instruction": task.instruction, "config": task.config.model_dump(mode="json")}
+        if FRAMEWORK == "pier":
+            from pier.models.task.verifier_mode import resolve_task_verifier_mode
+            info["verifier_mode"] = resolve_task_verifier_mode(task.config).value
+        WIRE.write(json.dumps(info))
+        WIRE.flush()
+        sys.exit(0)
     if sys.argv[2:] == ["--describe"]:
         WIRE.write(json.dumps({d.metadata["Name"].lower(): d.version for d in importlib.metadata.distributions() if d.metadata["Name"]}))
         WIRE.flush()

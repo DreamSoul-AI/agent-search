@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+
 Positive = Annotated[int, Field(strict=True, gt=0)]
 NonNegative = Annotated[int, Field(strict=True, ge=0)]
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
@@ -49,7 +50,7 @@ class ModelConfig(StrictModel):
         if self.type == "llama_cpp":
             if not self.model_path or self.base_url:
                 raise ValueError("llama_cpp requires model_path and does not accept base_url")
-            from .llama_options import validate_options
+            from agentexp.models import validate_options
             validate_options(self.runtime_options)
             if "image" in self.modalities and not self.mmproj_path:
                 raise ValueError("Local VLM requires mmproj_path")
@@ -89,6 +90,8 @@ class ScoreConfig(StrictModel):
     scorer: str
     metric: str
     reducer: str = "mean"
+    path: list[str] = Field(default_factory=list)
+    input_key: str | None = None
 
 
 class Benchmark(StrictModel):
@@ -96,7 +99,7 @@ class Benchmark(StrictModel):
     factory: str
     params: dict[str, Any] = Field(default_factory=dict)
     limit: Positive | None = None
-    score: ScoreConfig
+    score: ScoreConfig | None = None
 
 
 CONTROLLED = {"model", "generation", "tools", "benchmarks", "execution", "state_policy", "intervention"}
@@ -235,25 +238,18 @@ def resolve_params(value, base: Path):
 
 def load_manifest(path: str | Path) -> Manifest:
     path = Path(path).resolve()
-    raw = copy.deepcopy(yaml.safe_load(path.read_text(encoding="utf-8")))
-    from .composition import expand_experiment
-    raw = expand_experiment(raw, path.parent)
-    from .catalog import resolve_catalogs
-    resolve_catalogs(raw, path.parent)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return manifest_from_mapping(raw, path.parent)
+
+
+def manifest_from_mapping(raw: dict, base: Path) -> Manifest:
+    base = Path(base).resolve()
+    raw = expand_experiment(raw, base)
     manifest = Manifest.model_validate(raw)
     data = manifest.model_dump()
-    base = path.parent
     for field, key in [("output", "root"), ("state_policy", "initial_snapshot"), ("cost", "billing_file")]:
         if data[field][key]:
             data[field][key] = str((base / data[field][key]).resolve())
-    for variant in data["variants"]:
-        for key in ("model_path", "mmproj_path", "server_path"):
-            if variant["model"][key]:
-                variant["model"][key] = str((base / Path(variant["model"][key]).expanduser()).resolve())
-        variant["agent_params"] = resolve_params(variant["agent_params"], base)
-        variant["tools"]["params"] = resolve_params(variant["tools"]["params"], base)
-    for benchmark in data["benchmarks"]:
-        benchmark["params"] = resolve_params(benchmark["params"], base)
     for metric in data["metrics"]["custom"]:
         metric["params"] = resolve_params(metric["params"], base)
     return Manifest.model_validate(data)
@@ -284,9 +280,9 @@ def validate_entries(manifest: Manifest):
             if file and not Path(file).is_file():
                 raise ConfigurationError(f"Model/server file missing: {file}")
         if model.type == "litellm":
-            from .litellm_provider import validate_generation
+            from agentexp.models.litellm import validate_generation
             validate_generation(variant.generation)
-    from .storage import redact
+    from agentexp.storage import redact
     if redact(manifest.model_dump()) != manifest.model_dump():
         raise ConfigurationError("Inline credentials are not allowed; pass environment variable names")
     for benchmark in manifest.benchmarks:
@@ -299,3 +295,166 @@ def validate_entries(manifest: Manifest):
             raise ConfigurationError("Intervention callbacks must be async so cancellation can be bounded")
     if manifest.state_policy.initial_snapshot and not Path(manifest.state_policy.initial_snapshot).is_dir():
         raise ConfigurationError("initial_snapshot must be a directory")
+
+class Registries(StrictModel):
+    models: str | None = None
+    agents: str | None = None
+    benchmarks: str | None = None
+
+
+class Matrix(StrictModel):
+    agents: list[Identifier] = Field(min_length=1)
+    models: list[Identifier] = Field(min_length=1)
+    benchmarks: list[str] = Field(min_length=1)
+
+
+def default_registry_directory() -> Path:
+    return Path(__file__).resolve().parents[2] / "configs"
+
+
+def resolve_model_name(name: str, registry: dict, base: Path) -> str:
+    from agentexp.models.catalog import catalog_models
+    names = set(registry.get("profiles", {}))
+    if registry.get("catalog"):
+        names.update(catalog_models((base / registry["catalog"]["path"]).resolve()))
+    if name in names:
+        return name
+    aliases = registry.get("aliases", {})
+    if not isinstance(aliases, dict):
+        raise ConfigurationError("Model aliases must be a mapping")
+    if name in aliases:
+        target = aliases[name]
+        if not isinstance(target, str) or target not in names:
+            raise ConfigurationError(f"Model alias {name!r} must refer to an existing exact model ID")
+        return target
+    candidates = sorted(n for n in names if n.casefold().startswith(name.casefold()))
+    if len(candidates) != 1:
+        raise ConfigurationError(f"Model {name!r} has {len(candidates)} matches: {candidates}; use an exact ID or alias")
+    return candidates[0]
+
+
+def _read(path: Path) -> dict:
+    value = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ConfigurationError(f"Registry must be a mapping: {path}")
+    return value
+
+
+def _select(registry: dict, key: str, kind: str) -> dict:
+    if key not in registry or not isinstance(registry[key], dict):
+        raise ConfigurationError(f"Unknown {kind}: {key}")
+    return copy.deepcopy(registry[key])
+
+
+def expand_experiment(raw: dict, base: Path) -> dict:
+    """Expand the sole public configuration format into a frozen Manifest."""
+    if not isinstance(raw, dict):
+        raise ConfigurationError("Experiment must be a mapping")
+    if "matrix" not in raw:
+        raise ConfigurationError("Experiment requires matrix.agents/models/benchmarks; inline manifests are not supported")
+    raw = copy.deepcopy(raw)
+    if "variants" in raw or "benchmarks" in raw:
+        raise ConfigurationError("Use matrix; inline variants/benchmarks are not supported")
+    registries = Registries.model_validate(raw.pop("registry", {}))
+    matrix = Matrix.model_validate(raw.pop("matrix", {}))
+    for name in ("agents", "models", "benchmarks"):
+        selected = getattr(matrix, name)
+        if len(selected) != len(set(selected)):
+            raise ConfigurationError(f"Duplicate matrix {name}")
+    paths = {k: (base / v).resolve() if v else default_registry_directory() / f"{k}.yaml"
+             for k, v in registries.model_dump().items()}
+    catalogs = {k: _read(v) for k, v in paths.items()}
+    model_registry = catalogs["models"]
+    if set(model_registry) - {"catalog", "runtime", "profiles", "aliases"}:
+        raise ConfigurationError("Model registry accepts catalog, runtime, profiles, aliases")
+    resolved_models = [resolve_model_name(m, model_registry, paths["models"].parent) for m in matrix.models]
+    if len(set(resolved_models)) != len(resolved_models):
+        raise ConfigurationError("Model selections resolve to the same variant")
+    for original, resolved in zip(matrix.models, resolved_models):
+        if original != resolved:
+            from agentexp.progress import progress
+            progress(f"Model: {original} -> {resolved}")
+    generation = raw.pop("generation", {})
+    agent_overrides = raw.pop("agent_overrides", {})
+    if not isinstance(agent_overrides, dict) or set(agent_overrides) - set(matrix.agents):
+        raise ConfigurationError("agent_overrides must refer to selected agents")
+    overrides = raw.pop("benchmark_overrides", {})
+    if not isinstance(generation, dict) or not isinstance(overrides, dict):
+        raise ConfigurationError("generation and benchmark_overrides must be mappings")
+    if set(overrides) - set(matrix.benchmarks):
+        raise ConfigurationError("Overrides must refer to selected benchmarks")
+    baseline = raw.pop("compare_agents", None)
+    if baseline is not None and (baseline not in matrix.agents or len(matrix.agents) < 2 or "comparisons" in raw):
+        raise ConfigurationError("compare_agents must name a selected baseline; do not also set comparisons")
+    variants = []
+    groups = []
+    from agentexp.models.catalog import merge_generation, resolve_catalogs
+    for model_id in resolved_models:
+        profile = model_registry.get("profiles", {}).get(model_id)
+        if profile is None:
+            catalog = copy.deepcopy(model_registry.get("catalog"))
+            if not isinstance(catalog, dict):
+                raise ConfigurationError(f"Unknown model profile and no catalog: {model_id}")
+            catalog["variant"] = model_id
+            profile = {"model": {"catalog": catalog}}
+        else:
+            profile = copy.deepcopy(profile)
+        if set(profile) - {"model", "generation"} or "model" not in profile:
+            raise ConfigurationError(f"Model profile {model_id} accepts model and generation")
+        selected = {"variants": [profile]}
+        resolve_catalogs(selected, paths["models"].parent)
+        model = profile["model"]
+        runtime = model_registry.get("runtime", {}).get(model["type"], {})
+        # Explicit profile values take precedence over machine defaults.
+        for key, value in runtime.items():
+            model.setdefault(key, value)
+        for key in ("model_path", "mmproj_path", "server_path"):
+            if model.get(key):
+                model[key] = str((paths["models"].parent / Path(model[key]).expanduser()).resolve())
+        group = []
+        for agent_id in matrix.agents:
+            agent = _select(catalogs["agents"], agent_id, "agent")
+            if set(agent) - {"factory", "params", "tools"} or "factory" not in agent:
+                raise ConfigurationError(f"Agent {agent_id} accepts factory, params, tools")
+            agent = resolve_params(agent, paths["agents"].parent)
+            override = agent_overrides.get(agent_id, {})
+            if not isinstance(override, dict) or set(override) - {"params", "tools"}:
+                raise ConfigurationError("Agent overrides accept params and tools")
+            for key, value in override.items():
+                if not isinstance(value, dict):
+                    raise ConfigurationError("Agent override params/tools must be mappings")
+                value = resolve_params(value, base)
+                if key == "tools":
+                    if set(value) - {"factory", "params"} or not isinstance(value.get("params", {}), dict):
+                        raise ConfigurationError("Tool overrides accept factory and params")
+                    previous = agent.get("tools", {})
+                    agent[key] = {**previous, **value, "params": {**previous.get("params", {}), **value.get("params", {})}}
+                else:
+                    agent[key] = {**agent.get(key, {}), **value}
+            variant_id = f"{agent_id}--{model_id}"
+            group.append(variant_id)
+            variants.append({"id": variant_id, "agent": agent["factory"],
+                             "agent_params": agent.get("params", {}),
+                             "tools": agent.get("tools", {}),
+                             "model": copy.deepcopy(model),
+                             "generation": merge_generation(profile.get("generation", {}), generation)})
+        if baseline is not None:
+            groups.append({"baseline": f"{baseline}--{model_id}", "variants": group})
+    benchmarks = []
+    from agentexp.benchmarks import resolve_benchmark
+    benchmark_registry = resolve_params(catalogs["benchmarks"], paths["benchmarks"].parent)
+    for key in matrix.benchmarks:
+        benchmark = resolve_benchmark(key, benchmark_registry)
+        override = copy.deepcopy(overrides.get(key, {}))
+        if not isinstance(override, dict) or set(override) - {"params", "limit", "primary"}:
+            raise ConfigurationError("Benchmark overrides accept params, limit and primary")
+        task_params = benchmark["params"]["task_params"] if benchmark["factory"] in {"agentexp.benchmarks.inspect:upstream_task", "agentexp.benchmarks.evalscope:upstream_task"} else benchmark["params"]
+        task_params.update(resolve_params(override.pop("params", {}), base))
+        if "primary" in override:
+            benchmark["score"] = override.pop("primary")
+        benchmark.update(override)
+        benchmarks.append(benchmark)
+    raw.update(variants=variants, benchmarks=benchmarks)
+    if groups:
+        raw["comparisons"] = groups
+    return raw

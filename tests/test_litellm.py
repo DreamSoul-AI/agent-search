@@ -1,10 +1,10 @@
+from tests.conftest import write_experiment, edit_registry
 import json
 
 import pytest
-import yaml
 
 from agentexp.config import ConfigurationError
-from agentexp.litellm_provider import validate_generation
+from agentexp.models.litellm import validate_generation
 from agentexp.reporter import build_report
 from agentexp.runner import resume_experiment, run_experiment
 from agentexp.storage import read_json
@@ -19,12 +19,13 @@ def test_litellm_image_tool_loop_usage_and_resume(make_manifest, endpoint, monke
     image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII="
     samples = [{"id": "image", "input": [{"role": "user", "content": [{"type": "text", "text": "calculate" if reported_usage else "calculate no_usage"},
                                                                                  {"type": "image", "image": image}]}], "target": "42"}]
-    path, config = make_manifest(agent="agentexp.solvers.react:create_agent", samples=samples,
+    path, config = make_manifest(agent="agentexp.agents.react:create_agent", samples=samples,
                                  repetitions=1, base_url=url, tools="agentexp.tools:arithmetic")
-    config["variants"][0]["model"].update(type="litellm", model_name="openai/test-model", modalities=["text", "image"],
-                                        stream=stream, api_key_env="TEST_LITELLM_KEY")
+    with edit_registry(path, "models") as registry:
+        registry["profiles"]["model"]["model"].update(type="litellm", model_name="openai/test-model", modalities=["text", "image"],
+                                            stream=stream, api_key_env="TEST_LITELLM_KEY")
     config["execution"]["timeout_seconds_per_task"] = 45
-    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    write_experiment(path, config)
     run, code = run_experiment(path)
     assert code == 0, read_json(run / "run.json")
     assert len(requests) == 2

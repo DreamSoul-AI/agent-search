@@ -1,7 +1,9 @@
 .venv/
 .pier-venv/
 .harbor-venv/
-datasets/
+.evalscope-venv/
+datasets/*
+!datasets/custom/
 __pycache__/
 *.egg-info/
 .pytest_cache/

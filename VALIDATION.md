@@ -1,6 +1,58 @@
 # 实现与验证记录
 
-环境：Windows，Python 3.13.12，UTF-8 模式；Inspect AI 0.3.258、Inspect Evals 0.19.0、OpenAI SDK 2.54.0、LiteLLM 1.95.0。完整依赖组合保存在 `constraints-windows-py313.txt`。该组合同时满足 LiteLLM 的 OpenAI SDK `<3` 约束及 Windows 安装要求；没有修改第三方依赖或跳过依赖检查。
+## Ponytail 精简复核落地（2026-09-29，当前实现）
+
+生产 Python 文件由 31 个收敛为 28 个：状态钩子和定时调用并入 `runner.py`，llama.cpp 参数校验并入 `models/__init__.py`。移除旧工具返回值兼容分支、未使用状态与导入；GSM8K 协议测试并入上游测试文件。测试直接使用公开 matrix / registry 配置，删除旧内联测试配置的转换层。
+
+去除配置副本与路径的重复处理，路径仍按定义文件解析；恢复工厂复用已校验、已读取的冻结数据；基准列表与实际解析共用来源优先级。报告在读取原生日志时提取逐题展示详情，不再由 Markdown 重读日志；相同评分输入、样本元数据和聚合参数在同一次报告中共享官方指标结果，对照分析按相同题目交集复用内置汇总。该复用不跨报告，也不混用不同题目子集。
+
+全套回归：**129 passed、3 skipped、9 warnings**（207.01 秒）。新增或补强验证包括：日志与冻结数据读取次数、主指标/完整指标/对照聚合复用、元数据与参数隔离、修改聚合返回值不污染复用结果、每次新报告重新计算、配置覆盖路径来源和独立副本、冻结数据篡改拒绝，以及基准列表与执行来源一致。EvalScope 的真实评分与聚合子进程验证了每份报告只进行一次相同输入的聚合。
+
+最后清理 Runner 的重复导入后，执行/恢复、调度和配置入口的 **32 项回归再次通过**。算术矩阵 CLI validate、调度脚本入口、Python 编译与 `git diff --check` 通过。
+
+3 项跳过为需显式开启的 Docker 验收，本轮未重跑；前一轮两项实机结果见下表。9 条警告均为第三方 Pydantic / LiteLLM 弃用提示。本轮未跑真实模型能力评测或全量题集。
+
+## 来源与目录重构（2026-09-29，前一轮记录）
+
+基准解析固定为 Inspect Evals → EvalScope → 自建；来源存在但不支持或加载失败时直接报错。删除本地 MMMU-Pro 实现及 DeepSWE / Terminal-Bench 重复下载和评分入口，只保留上游组件接入与公共沙箱桥接。公开配置只接受实验矩阵；旧导入路径、来源前缀、内联清单及旧快照恢复不再支持。生产 Python 文件由本轮开始时的 42 个收敛为 31 个。
+
+环境：Windows、UTF-8 模式；主环境 Python 3.13 / Inspect AI 0.3.258 / Inspect Evals 0.19.0 / OpenAI 2.54.0 / LiteLLM 1.95.0；独立 Python 3.12 环境运行 EvalScope 1.12.0 与 Harbor 0.23.0；Pier 环境使用 Python 3.13 / datacurve-pier 0.3.1。依赖文件与锁文件集中于 `requirements/`，三个环境的 `pip check` 均通过。没有修改第三方库。
+
+本轮协议测试使用真实上游提示构造、答案提取、评分与聚合，外部题目字节由测试样本替换。覆盖 MMMU-Pro 的 4/10 选项与 vision、输入图片冻结、评分侧私有字段隔离、双 Agent 同题一致性、报告、恢复不重复下载或执行 Agent，以及来源优先级和禁止错误回退。
+
+最终全套回归：**126 passed、3 skipped、9 warnings**（330.07 秒）。3 项跳过均为需要显式开启的 Docker 验收，其中两项已单独运行并通过，见下表。9 条警告来自第三方 Pydantic / LiteLLM 弃用接口。算术矩阵 CLI validate、两个诊断脚本入口、Python 编译检查与 `git diff --check` 均通过。
+
+真实 Docker 验收使用当前上游获取的任务、真实 Lifelong 内核与可控本地 HTTP 模型端点，依次执行命令超时、继续执行、提交和官方验收：
+
+| 基准 / 样本 | 结果 | 证据目录 |
+| --- | --- | --- |
+| Terminal-Bench 2.1 / openssl-selfsigned-cert | 通过；官方 reward 0，无执行或清理错误 | `eval_results/20260929T110823-c6e80e2749` |
+| DeepSWE / abs-module-cache-flags | 通过；官方 reward 0，无执行或清理错误 | `eval_results/20260929T113647-0200651679` |
+
+这些测试没有提交解题方案，reward 0 是预期验收结果，不是模型能力成绩。本轮没有重跑真实 LLM/VLM 的正式能力评测或全量题集；裸容器 Python 准备分支的第三项 Docker 测试未在本轮重跑。
+
+协议差异：EvalScope 当前 DeepSWE 题包使用共享校验环境，与旧手动题包的独立环境不同；新版遵循并记录官方任务的有效模式。Terminal-Bench 的上游评分器拒绝带异常信息的 trial（包括官方 AgentTimeoutError），不自行转换成零分。MMMU-Pro 改用 EvalScope 后也不再沿用旧解析实现。新旧分数不能默认直接比较。
+
+自建原始数据位于 `datasets/custom/`；上游原始数据由其库管理缓存。本次实际题目、答案和图片冻结于 `eval_results/<run_id>/datasets/`，沙箱题记录任务缓存路径和指纹。历史运行及已渲染报告保留；快照格式 3 不兼容此前快照。
+
+以下是重构前的历史验证记录，其中的旧入口、路径、兼容方式和测试数量不代表当前实现；当前使用说明以 README 为准。
+
+## GPQA / MMMU-Pro 与图片工具接入（2026-09-29）
+
+- `lifelong_suite.yaml` 真实准备检查通过：1 个 Lifelong 变体、GPQA Diamond / MMMU-Pro / DeepSWE / Terminal-Bench 共 4 项，每项选前 3 题。
+- 官方 MMMU-Pro 固定数据版本的 Standard 10 / Standard 4 / Vision 各一题读取成功。自动测试覆盖三种输入设置、乱序/重复图片对应关系、评分侧私有字段隔离、官方解析器与随机兜底、两 epoch 执行及原生恢复不重下载。
+- 真实 Lifelong 内核配合测试 HTTP 端点验证图片工具、路径错误反馈后的继续执行、视觉请求计入 Inspect usage，以及图片/SQLite 产物和工作区清理。工具能力显式 opt-in，旧配置不增加工具。
+- 全框架回归共 133 项测试验证通过，3 项需显式 Docker 的测试未在本次重跑：首次全套 132 passed / 1 failed / 3 skipped；唯一失败为新增覆盖测试错误声明了工具集合受控，修正该测试后其所在配置模块 11 项全部通过。`pip check` 与 `git diff --check` 通过。pytest 使用已安装的 editable 包，避免 `src` 的 egg-info 遮蔽 dist-info、导致 Inspect 将任务误识别为独立文件。
+- 本机 Qwen3.8-27B-UD-IQ3_S + 真实 Lifelong 对两个新增基准各运行一题，退出码 0，无执行错误；每题验收上限 240 秒、Inspect turn 预算 10，单次输出上限 4096。此为连通性验收，不是正式成绩。
+
+实机结果目录：`eval_results/20260929T053615-331e7b62b3`。
+
+| 题目 | 评分 | 模型总 Token | 工具调用 | 说明 |
+|---|---|---:|---|---|
+| GPQA `rec06pnAkLOr2t2mp` | I（0） | 6,599 | finish_task × 1 | 提交为裸字母 C，未符合官方 ANSWER: 字母格式；官方解析结果为空，未替 Agent 补格式 |
+| MMMU-Pro `test_History_1` | I（0） | 8,435 | analyze_image × 1，finish_task × 1 | 官方正常解析为 A，但未答对；未触发随机兜底 |
+
+MMMU-Pro 的视觉子调用耗时 21.016 秒，输入 165 Token、输出 1,066 Token，共 1,231 Token，已包含在 8,435 总量内。视觉与主推理使用同一冻结模型；不支持工具自行切换到另一视觉模型。云端完整 Lifelong 图片实机调用、四项全量评测以及本次真实 Docker 评分未执行，不能由这些小样本推断全量准确率。
 
 ## 已验证
 

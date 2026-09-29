@@ -9,8 +9,8 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from agentexp.benchmarks.deepswe.client import PierClient
-from agentexp.benchmarks import build_benchmark
+from agentexp.benchmarks.evalscope import call
+from agentexp.benchmarks.sandbox import WorkerClient, describe_sample
 from agentexp.config import load_manifest
 from agentexp.storage import atomic_json
 
@@ -18,19 +18,26 @@ from agentexp.storage import atomic_json
 async def verify(args):
     manifest = load_manifest(args.experiment)
     benchmark = next((b for b in manifest.benchmarks if b.name == args.benchmark), None)
-    if benchmark is None or benchmark.factory != "agentexp.benchmarks.deepswe:deepswe":
-        raise ValueError("Select a registered DeepSWE benchmark")
-    task_root = (Path(benchmark.params["path"]) / "tasks").resolve()
-    task_path = (task_root / args.task).resolve()
-    if task_path.parent != task_root or not (task_path / "task.toml").is_file():
-        raise ValueError("Unknown task ID")
-    selected = benchmark.model_copy(deep=True)
-    selected.params["task_ids"] = [args.task]
-    build_benchmark(selected, manifest.variants[0])  # pinned revision, LF scripts and Pier dependencies
+    if benchmark is None or benchmark.factory != "agentexp.benchmarks.evalscope:upstream_task":
+        raise ValueError("Select an EvalScope sandbox benchmark")
+    params = benchmark.params
+    request = {"source": params["source"], "params": params["task_params"]}
+    description = call(params["python_path"], "describe", **request)
+    framework = description["sandbox"]
+    if not framework:
+        raise ValueError("Benchmark does not use a sandbox")
+    samples = call(params["python_path"], "prepare", **request, versions=description["versions"])
+    sample = next((s for s in samples if (s["metadata"].get("task_id") or s["metadata"].get("name", "").rsplit("/", 1)[-1]) == args.task), None)
+    if sample is None:
+        raise ValueError("Unknown upstream task ID")
+    # Resolve/download only the selected native task, not every catalog entry.
+    _, metadata = describe_sample(sample, framework, params["python_path"], params["pier_python_path"])
+    task_path = Path(metadata["sandbox_path"])
     name = "ab-check-" + uuid4().hex[:12]
     root = Path(manifest.output.root) / name
     root.mkdir(parents=True)
-    client = await PierClient.create(benchmark.params["pier_python_path"], root / "worker.log")
+    python = benchmark.params["pier_python_path" if framework == "pier" else "python_path"]
+    client = await WorkerClient.create(python, root / "worker.log", framework)
     operation = None
     result = {}
     try:
@@ -85,9 +92,6 @@ async def verify(args):
                       "followup": followup, "process_states": states, "nonzero": nonzero,
                       "truncated": truncated, "exit124": exit124, "background_preserved": True}
         else:
-            state = await client.call("exec", command="git status --porcelain", timeout_seconds=30, max_output_chars=1000)
-            if state["return_code"] or state["stdout"].strip():
-                raise RuntimeError(f"Expected a clean task workspace: {state}")
             result = await client.call("verify")
             atomic_json(root / "check.json", result)
             if result.get("exception_info"):
@@ -109,9 +113,9 @@ async def verify(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("experiment", type=Path, help="Matrix or inline experiment; no model requests are made")
+    parser.add_argument("experiment", type=Path, help="Matrix experiment; no model requests are made")
     parser.add_argument("--task", required=True, help="Official task directory name")
-    parser.add_argument("--benchmark", default="deepswe")
+    parser.add_argument("--benchmark", default="deep_swe")
     parser.add_argument("--mode", choices=("verify", "cancel", "timeout"), default="verify")
     parser.add_argument("--expected-reward", type=int, choices=(0, 1), default=0)
     asyncio.run(verify(parser.parse_args()))

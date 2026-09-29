@@ -1,2 +1,0 @@
-# Install only in .harbor-venv, separately from Inspect and DeepSWE's Pier.
-harbor==0.23.0

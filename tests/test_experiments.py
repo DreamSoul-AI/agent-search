@@ -1,26 +1,20 @@
-import json
+from tests.conftest import write_experiment, edit_registry
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import pytest
-import yaml
 
-from agentexp.config import ConfigurationError, load_manifest
+from agentexp.config import load_manifest
 from agentexp.metrics import pass_estimates
 from agentexp.reporter import build_report, generate_report
 from agentexp.runner import prepare, resume_experiment, run_experiment
-from agentexp.storage import BusyError, manifest_lock, read_json
-
-
-def rewrite(path, config):
-    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+from agentexp.storage import manifest_lock, read_json
 
 
 def test_real_inspect_tool_loop_and_report(make_manifest, endpoint):
     url, requests = endpoint
-    path, config = make_manifest(agent="agentexp.solvers.react:create_agent", variants=2, base_url=url, tools="agentexp.tools:arithmetic")
+    path, config = make_manifest(agent="agentexp.agents.react:create_agent", variants=2, base_url=url, tools="agentexp.tools:arithmetic")
     run, code = run_experiment(path)
     assert code == 0, read_json(run / "run.json")
     report = build_report([run])
@@ -53,8 +47,10 @@ def test_instance_state_isolated_and_artifacts_retained(make_manifest):
 
 def test_sample_failure_does_not_skip_next_benchmark(make_manifest):
     path, config = make_manifest(params={"failure": True}, samples=[{"id": "a", "input": "fail", "target": "42"}, {"id": "b", "input": "ok", "target": "42"}])
-    config["benchmarks"].append({**config["benchmarks"][0], "name": "next"})
-    rewrite(path, config)
+    with edit_registry(path, "benchmarks") as registry:
+        registry["custom"]["next"] = registry["custom"]["tiny"].copy()
+    config["matrix"]["benchmarks"].append("next")
+    write_experiment(path, config)
     run, code = run_experiment(path)
     assert code == 1, read_json(run / "run.json")
     index = read_json(run / "run.json")
@@ -67,8 +63,10 @@ def test_sample_failure_does_not_skip_next_benchmark(make_manifest):
 
 def test_cleanup_failure_stops_following_units(make_manifest):
     path, config = make_manifest(params={"close_error": True})
-    config["benchmarks"].append({**config["benchmarks"][0], "name": "next"})
-    rewrite(path, config)
+    with edit_registry(path, "benchmarks") as registry:
+        registry["custom"]["next"] = registry["custom"]["tiny"].copy()
+    config["matrix"]["benchmarks"].append("next")
+    write_experiment(path, config)
     run, code = run_experiment(path)
     assert code == 2
     assert read_json(run / "run.json")["units"][1]["status"] == "not_started"
@@ -78,7 +76,7 @@ def test_cleanup_failure_stops_following_units(make_manifest):
 def test_intervention_source_is_not_inferred(make_manifest, callback, expected):
     path, config = make_manifest(params={"intervention": True})
     config["intervention"] = {"policy": "callback", "function": f"tests.plugins:{callback}", "timeout_seconds": 2}
-    rewrite(path, config)
+    write_experiment(path, config)
     run, code = run_experiment(path)
     assert code == 0, read_json(run / "run.json")
     table = build_report([run])["tables"][0]
@@ -88,7 +86,7 @@ def test_intervention_source_is_not_inferred(make_manifest, callback, expected):
 def test_timeout_keeps_terminal_outcomes_visible(make_manifest):
     path, config = make_manifest(params={"sleep": 3})
     config["execution"]["timeout_seconds_per_task"] = 1
-    rewrite(path, config)
+    write_experiment(path, config)
     run, code = run_experiment(path)
     table = build_report([run])["tables"][0]
     assert table["counts"]["timeout"] == 4
@@ -98,13 +96,13 @@ def test_timeout_keeps_terminal_outcomes_visible(make_manifest):
 
 def test_reject_configuration_and_changed_plugins(make_manifest):
     path, config = make_manifest(variants=2)
-    config["variants"][1]["generation"] = {"temperature": 1}
-    rewrite(path, config)
+    frozen = load_manifest(path).model_dump()
+    frozen["variants"][1]["generation"] = {"temperature": 1}
+    from agentexp.config import Manifest
     with pytest.raises(ValueError, match="Controlled variable"):
-        load_manifest(path)
-    config["variants"][1].pop("generation")
+        Manifest.model_validate(frozen)
     config["execution"]["unexpected"] = True
-    rewrite(path, config)
+    write_experiment(path, config)
     with pytest.raises(ValueError, match="Extra inputs"):
         load_manifest(path)
 
@@ -125,18 +123,18 @@ def test_pass_estimators_distinguish_reliability():
 
 def test_tools_may_vary_when_not_controlled(make_manifest):
     path, config = make_manifest(variants=2)
-    config["variants"][1]["tools"] = {"factory": "agentexp.tools:arithmetic"}
+    config["agent_overrides"] = {"v1": {"tools": {"factory": "agentexp.tools:arithmetic"}}}
     config["comparisons"][0]["controlled"] = ["model", "generation", "benchmarks"]
-    rewrite(path, config)
+    write_experiment(path, config)
     plan, _ = prepare(load_manifest(path))
-    assert plan["variants"]["v0"]["benchmarks"]["tiny"]["protocol"]["tools"] == []
-    assert len(plan["variants"]["v1"]["benchmarks"]["tiny"]["protocol"]["tools"]) == 1
+    assert plan["variants"]["v0--model"]["benchmarks"]["tiny"]["protocol"]["tools"] == []
+    assert len(plan["variants"]["v1--model"]["benchmarks"]["tiny"]["protocol"]["tools"]) == 1
 
 
 def test_runtime_coverage_cannot_be_assumed_from_capabilities(make_manifest):
     path, config = make_manifest(variants=3)
-    config["variants"][1]["agent_params"] = {"partial": True}
-    rewrite(path, config)
+    config["agent_overrides"] = {"v1": {"params": {"partial": True}}}
+    write_experiment(path, config)
     run, code = run_experiment(path)
     assert code == 2
     assert read_json(run / "run.json")["units"][2]["status"] == "not_started"
@@ -152,14 +150,15 @@ def test_process_restart_reuses_completed_samples(make_manifest, endpoint, monke
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     monkeypatch.setenv("TEST_LITELLM_KEY", "fixture-key")
     url, requests = endpoint
-    path, config = make_manifest(agent="agentexp.solvers.react:create_agent", base_url=url, repetitions=1,
+    path, config = make_manifest(agent="agentexp.agents.react:create_agent", base_url=url, repetitions=1,
         samples=[{"id": "one", "input": "answer", "target": "42"}, {"id": "two", "input": "wait_once", "target": "42"}])
     # Cold SDK imports must not turn crash recovery into a task-timeout test.
     # The parent still bounds startup and resume waits below.
     config["execution"].update(concurrency=1, timeout_seconds_per_task=None)
     if transport == "litellm":
-        config["variants"][0]["model"].update(type="litellm", model_name="openai/test-model", api_key_env="TEST_LITELLM_KEY")
-    rewrite(path, config)
+        with edit_registry(path, "models") as registry:
+            registry["profiles"]["model"]["model"].update(type="litellm", model_name="openai/test-model", api_key_env="TEST_LITELLM_KEY")
+    write_experiment(path, config)
     process = subprocess.Popen([sys.executable, "-X", "utf8", "-m", "agentexp", "run", str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         deadline = time.monotonic() + 60
@@ -191,13 +190,13 @@ def test_process_restart_reuses_completed_samples(make_manifest, endpoint, monke
 @pytest.mark.parametrize("limit", ["token", "turn"])
 def test_engine_limits_stop_the_tool_loop(make_manifest, endpoint, limit):
     url, requests = endpoint
-    path, config = make_manifest(agent="agentexp.solvers.react:create_agent", base_url=url,
+    path, config = make_manifest(agent="agentexp.agents.react:create_agent", base_url=url,
         tools="agentexp.tools:arithmetic", repetitions=1, samples=[{"id": "one", "input": "calculate", "target": "42"}])
     if limit == "token":
         config["execution"]["budget"]["max_tokens_per_task"] = 10
     else:
         config["execution"]["max_turns_per_task"] = 1
-    rewrite(path, config)
+    write_experiment(path, config)
     run, code = run_experiment(path)
     assert build_report([run])["tables"][0]["counts"]["limit"] == 1
     assert len(requests) == 1

@@ -1,7 +1,6 @@
 """Adapter contract and the single Inspect Solver used by benchmark factories."""
 from __future__ import annotations
 
-import asyncio
 import copy
 import inspect
 import hashlib
@@ -9,18 +8,18 @@ import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 from uuid import uuid4
 
 import anyio
 from inspect_ai.log import transcript
 from inspect_ai.model import ChatMessage, GenerateConfig, ModelOutput, get_model
 from inspect_ai.solver import Generate, TaskState, solver
-from inspect_ai.tool import Tool, ToolDef
+from inspect_ai.tool import ToolDef
 
-from ..config import ConfigurationError, load_entry
-from ..storage import CleanupError, digest, redact
-from ..progress import activity, progress
+from agentexp.config import ConfigurationError, load_entry
+from agentexp.storage import CleanupError, digest, redact
+from agentexp.progress import activity, progress
 
 
 @dataclass
@@ -229,6 +228,39 @@ def agent_solver(agent: str, agent_params: dict, tools: dict, runtime: dict):
                 state.metadata["agentexp_cleanup_error"] = str(close_error)
                 raise CleanupError("Adapter cleanup failed") from close_error
     return solve
+
+
+def delegated_agent_solver(original, agent, agent_params, tools, runtime):
+    """Preserve the native single-generation Solver's pre/post processing."""
+    @solver
+    def delegated():
+        async def solve(state, generate):
+            calls = 0
+
+            async def delegate(current, tool_calls="loop", **overrides):
+                nonlocal calls
+                calls += 1
+                if calls != 1 or tool_calls != "loop":
+                    raise ConfigurationError("Single-generation protocol changed its callback contract")
+                overrides = {k: v for k, v in overrides.items() if v is not None}
+                if set(overrides) - {"max_tokens"}:
+                    raise ConfigurationError(f"Task generation overrides require a protocol bridge: {sorted(overrides)}")
+                generation = dict(runtime["generation"])
+                if overrides:
+                    adapter = check_adapter(agent, agent_params)
+                    if not getattr(adapter, "single_generation", False) or current.tools or load_entry(tools["factory"])(params=tools["params"]):
+                        raise ConfigurationError("Cannot apply a single-generation cap to an Agent tool loop")
+                    values = [v for v in (generation.get("max_tokens"), overrides["max_tokens"]) if v is not None]
+                    generation["max_tokens"] = min(values)
+                bound = agent_solver(agent, agent_params, tools, {**runtime, "generation": generation})
+                return await bound(current, generate)
+
+            result = await original(state, delegate)
+            if calls != 1:
+                raise ConfigurationError("Upstream Solver did not call the selected Agent")
+            return result
+        return solve
+    return delegated()
 
 
 def scrub_object(value, secrets):

@@ -12,8 +12,8 @@ from inspect_ai.model._openai import (chat_choices_from_openai, messages_to_open
                                       openai_chat_tools, openai_completion_params)
 from openai.types.chat import ChatCompletion
 
-from .config import ConfigurationError
-from .storage import redact
+from agentexp.config import ConfigurationError
+from agentexp.storage import redact
 
 # Explicit mapping prevents Inspect-only settings being silently ignored by this
 # provider. Provider-specific options use extra_body and LiteLLM validates them.

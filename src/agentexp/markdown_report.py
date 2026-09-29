@@ -1,7 +1,7 @@
 """Human-readable presentation of existing evidence; never changes report JSON.
 
 No Agent, benchmark factory, model service or metric plugin is executed here.
-Native samples supply attachments/final answers omitted from the JSON view.
+Sample details are extracted once alongside statistics from the native logs.
 """
 from __future__ import annotations
 
@@ -14,10 +14,9 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from inspect_ai.log import read_eval_log_samples
 
-from .metrics import usage_and_cost
-from .storage import canonical, read_json
+from agentexp.metrics import usage_and_cost
+from agentexp.storage import canonical, read_json
 
 
 UNKNOWN = "未采集或未知"
@@ -102,6 +101,29 @@ def content_text(value):
     if isinstance(value, dict):
         return value.get("text") or text(value)
     return text(value)
+
+
+def question_markdown(value, destination):
+    """Make frozen multimodal questions readable without fetching resources."""
+    if isinstance(value, list):
+        return [line for part in value for line in question_markdown(part, destination)]
+    if isinstance(value, dict):
+        if "role" in value:
+            return [f"**{cell(value['role'])}**", "", *question_markdown(value.get("content", ""), destination)]
+        if value.get("type") == "image":
+            import hashlib
+            from agentexp.agents.media import decode_image
+            try:
+                data, extension = decode_image(value["image"])
+            except ValueError:
+                return block("图片引用：" + str(value.get("image", "")))
+            path = destination / "images" / (hashlib.sha256(data).hexdigest() + extension)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return [f"![题目图片](<images/{path.name}>)", ""]
+        if value.get("type") == "text":
+            return block(value["text"])
+    return block(content_text(value))
 
 
 def tool_records(events, attachments=None):
@@ -204,7 +226,7 @@ def verifier_evidence(root, metadata):
     This reads saved verifier output only and does not run the benchmark scorer.
     Other benchmarks still expose their native Score explanation and metadata.
     """
-    relative = metadata.get("terminal_bench_artifacts")
+    relative = metadata.get("sandbox_artifacts")
     if not relative:
         return {}
     root = Path(root).resolve()
@@ -269,8 +291,8 @@ def failure_facts(row, error, events, tools, metadata, limit, verifier):
             facts.append(("终止记录", exception["exception_message"]))
         if limit:
             facts.append(("触发的限制", limit))
-        elif metadata.get("terminal_bench_agent_timeout"):
-            facts.append(("本题 Agent 时限", f"{metadata['terminal_bench_agent_timeout']} 秒（冻结题目配置）"))
+        elif metadata.get("sandbox_agent_timeout"):
+            facts.append(("本题 Agent 时限", f"{metadata['sandbox_agent_timeout']} 秒（冻结题目配置）"))
         if tools:
             last = tools[-1]
             facts.append(("终止前最后一次工具操作", f"{last.get('time')} / {last.get('name')} / 调用 {last['id']}\n{last.get('arguments')}\n状态：{last.get('status')}"))
@@ -338,30 +360,9 @@ def sample_detail(row, sample=None, root=None):
             "tools": tools, "final": final, "speeches": speeches, "system": system}
 
 
-def details_for(root, unit):
-    details = {}
-    by_log = defaultdict(list)
-    for row in unit["rows"]:
-        if row.get("log"):
-            by_log[row["log"]].append(row)
-    for path, rows in by_log.items():
-        selected = {r.get("sample_uuid"): r for r in rows}
-        try:
-            # The report already has events. Read only fields needed for display.
-            for sample in read_eval_log_samples(root / path, all_samples_required=False,
-                                                exclude_fields={"events", "store"}):
-                row = selected.get(sample.uuid)
-                if row:
-                    details[(canonical(row["sample_id"]), row["epoch"])] = sample_detail(row, sample, root)
-        except Exception as exc:
-            for row in rows:
-                key = (canonical(row["sample_id"]), row["epoch"])
-                details.setdefault(key, sample_detail(row))["read_issue"] = f"补充日志读取失败：{type(exc).__name__}: {exc}"
-    for row in unit["rows"]:
-        key = (canonical(row["sample_id"]), row["epoch"])
-        if key not in details:
-            details[key] = sample_detail(row)
-    return details
+def details_for(unit):
+    return {(canonical(row["sample_id"]), row["epoch"]):
+            row["detail"] if "detail" in row else sample_detail(row) for row in unit["rows"]}
 
 
 def metric_display(metric):
@@ -428,7 +429,7 @@ def tools_table(records, names=()):
 
 
 def frozen_dataset(root, benchmark):
-    path = root / "data" / f"{benchmark}.json"
+    path = root / "datasets" / f"{benchmark}.json"
     try:
         data = read_json(path)
         return {canonical(s["id"]): s for s in data["samples"]}, None
@@ -513,7 +514,7 @@ def sample_section(row, detail, sample, calls, run, unit, destination, ordinal):
     spec = unit["score_spec"]
     lines = [f"#### {ordinal}. {cell(row['sample_id'])} · 第 {row['epoch']} 轮", "", "**题目（冻结正文）**", ""]
     question = sample.get("input") if "input" in sample else detail.get("input")
-    lines += block(content_text(question))
+    lines += question_markdown(question, destination)
     if sample.get("files") or sample.get("choices"):
         lines += ["输入文件 / 选项：", "", *block({k: sample.get(k) for k in ("files", "choices")}, "json")]
     if sample.get("metadata"):
@@ -527,12 +528,16 @@ def sample_section(row, detail, sample, calls, run, unit, destination, ordinal):
         ("评分依据", score.get("explanation") if score else "没有有效评分记录，不能填作官方 0 分"),
         ("观测覆盖", row.get("coverage")),
         ("人工介入记录", row.get("interventions") or "没有已记录介入事件，完整性见观测覆盖")])
+    if row.get("scores"):
+        lines += ["全部官方评分：", "", *block(row["scores"], "json")]
+    if row.get("scoring_status") == "unscored":
+        lines += ["该任务没有本地评分器；正常完成且无评分，不代表执行失败或官方 0 分。", ""]
     if detail.get("read_issue"):
         lines += [cell(detail["read_issue"]), ""]
     if row["status"] == "not_started":
         return lines + ["本轮未开始，没有调用、用量、耗时或失败结论。", "",
                         "Evidence：" + link(root / "run.json", destination, "运行状态记录"), "", "---", ""]
-    if detail.get("failure_facts"):
+    if detail.get("failure_facts") and not (row.get("scoring_status") == "unscored" and row["status"] == "completed"):
         lines += ["**失败原因与证据**", "", *table(["项目", "具体记录"], detail["failure_facts"])]
     verifier = detail.get("verifier", {})
     if verifier.get("summary"):
@@ -605,7 +610,7 @@ def render_markdown(report, destination):
         run = next(r for r in report["runs"] if r["run_id"] == unit["run_id"])
         root = Path(run["path"])
         rows = unit["rows"]
-        details = details_for(root, unit)
+        details = details_for(unit)
         dataset, issue = frozen_dataset(root, unit["benchmark"])
         lines += [f"### {cell(unit['benchmark'])} / {cell(unit['variant'])} / {cell(unit['run_id'])}", "", "**整体结果**", ""]
         scored = sum(r.get("score") is not None for r in rows)
@@ -629,13 +634,17 @@ def render_markdown(report, destination):
                   "intervention_timeouts": "介入等待超时"}
         labels.update({state + "_rate": label + "比例" for state, label in STATES.items()})
         lines += table(["指标", "值 / 已知量 / 覆盖 / 原因", "单位"], [(labels.get(k, k), metric_display(v), v.get("unit", "见指标定义")) for k, v in unit["metrics"].items()])
+        if unit.get("official_metrics"):
+            lines += ["**全部官方指标**", ""]
+            lines += table(["评分器实例", "指标", "评分分量", "结果"], [(m["definition"].get("scorer_log_name", m["definition"]["scorer"]), m["definition"]["metric"],
+                m["definition"].get("input_key"), m["result"].get("raw_value", m["result"])) for m in unit["official_metrics"]])
         lines += ["以上统计沿用 JSON；不完整指标同时展示已有数量，不把缺失补成零。Token、费用包含日志中已记录的所有尝试；下方逐题数据仅对应选中尝试。", ""]
         lines += model_table(unit.get("calls", []), unit.get("attempts", rows))
         all_tools = [r for d in details.values() for r in d["tools"]]
         lines += ["**各 Tool 汇总（选中尝试）**", "", *tools_table(all_tools)]
         categories = defaultdict(list)
         for row in rows:
-            if row["status"] != "not_started" and (row.get("success") is False or
+            if not (row.get("scoring_status") == "unscored" and row["status"] == "completed") and row["status"] != "not_started" and (row.get("success") is False or
                     row.get("score") is None or row["status"] in {"error", "timeout", "limit", "cancelled", "interrupted"}) and row.get("success") is not True:
                 categories[details[(canonical(row["sample_id"]), row["epoch"])]["failure"][0]].append(row)
         if categories:
@@ -667,7 +676,7 @@ def render_markdown(report, destination):
         paths = {"manifest.lock.json", "run.json"}
         for unit in report["tables"]:
             if unit["run_id"] == run["run_id"]:
-                paths.add(f"data/{unit['benchmark']}.json")
+                paths.add(f"datasets/{unit['benchmark']}.json")
                 paths.update(r["log"] for r in unit["rows"] if r.get("log"))
                 paths.update(a["path"] for r in unit["rows"] for a in r.get("artifacts", []))
         for path in sorted(paths):

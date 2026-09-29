@@ -1,34 +1,34 @@
-arithmetic:
-  factory: agentexp.benchmarks:json_task
-  params:
-    path: tasks.jsonl
-    version: "1"
-  score:
-    scorer: exact
-    metric: mean
-gsm8k:
-  factory: agentexp.benchmarks:gsm8k
-  params:
-    fewshot: 0
-  score:
-    scorer: match
-    metric: accuracy
-deepswe:
-  factory: agentexp.benchmarks.deepswe:deepswe
-  params:
-    path: ../datasets/deep-swe
-    revision: 0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea
-    pier_python_path: ../.pier-venv/Scripts/python.exe
-  score:
-    scorer: deepswe_reward
-    metric: mean
-
-terminal_bench_2_1:
-  factory: agentexp.benchmarks.terminal_bench:terminal_bench
-  params:
-    path: ../datasets/terminal-bench-2-1
-    revision: 7131e4375048a0e408a8fb404b5f499d726b695b
-    harbor_python_path: ../.harbor-venv/Scripts/python.exe
-  score:
-    scorer: terminal_bench_reward
-    metric: mean
+# Resolution: Inspect Evals -> EvalScope -> custom.
+defaults:
+  gsm8k:
+    params:
+      fewshot: 0
+    primary:
+      scorer: match
+      metric: accuracy
+  gpqa_diamond:
+    primary:
+      scorer: choice
+      metric: accuracy
+  mmmu_pro:
+    params:
+      extra_params:
+        dataset_format: standard (10 options)
+    primary: &evalscope_accuracy
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - accuracy
+  deep_swe:
+    primary: *evalscope_accuracy
+  terminal_bench_v2_1:
+    primary: *evalscope_accuracy
+custom:
+  arithmetic:
+    factory: agentexp.benchmarks:json_task
+    params:
+      path: ../datasets/custom/arithmetic.jsonl
+      version: '1'
+    score:
+      scorer: exact
+      metric: mean

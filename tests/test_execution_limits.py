@@ -4,7 +4,7 @@ from agentexp.config import Execution
 from agentexp.reporter import build_report
 from agentexp.runner import resume_experiment, run_experiment
 from agentexp.storage import read_json
-from tests.test_experiments import rewrite
+from tests.conftest import write_experiment, edit_registry
 
 
 @pytest.mark.parametrize("execution", [None, {}, {
@@ -19,7 +19,7 @@ def test_optional_limits_complete_record_and_resume(make_manifest, endpoint, exe
         config.pop("execution")
     else:
         config["execution"] = execution
-    rewrite(path, config)
+    write_experiment(path, config)
     run, code = run_experiment(path)
     assert code == 0
     table = build_report([run])["tables"][0]
@@ -40,9 +40,10 @@ def test_benchmark_limits_survive_omitted_or_looser_caps(make_manifest, endpoint
     path, config = make_manifest(agent="agentexp.agents.react:create_agent", base_url=url,
                                 repetitions=1, tools="agentexp.tools:arithmetic",
                                 samples=[{"id": "one", "input": "calculate", "target": "42"}])
-    config["benchmarks"][0]["factory"] = "tests.plugins:limited_task"
+    with edit_registry(path, "benchmarks") as registry:
+        registry["custom"]["tiny"]["factory"] = "tests.plugins:limited_task"
     config["execution"] = {"max_turns_per_task": cap}
-    rewrite(path, config)
+    write_experiment(path, config)
     run, code = run_experiment(path)
     assert code == 0
     table = build_report([run])["tables"][0]

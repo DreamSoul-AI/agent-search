@@ -1,10 +1,12 @@
 """A small ReAct baseline using the same model/tools exposed to other adapters."""
 from inspect_ai.model import execute_tools
 
-from ...solvers import AgentResult
+from agentexp.agents.base import AgentResult
 
 
 class ReAct:
+    # The bridge additionally requires no tools before using this capability.
+    single_generation = True
     evidence_capabilities = {"model_calls": "complete", "tool_events": "complete", "intervention": "complete"}
 
     def __init__(self, params):
@@ -25,7 +27,7 @@ class ReAct:
             if not output.message.tool_calls:
                 return AgentResult(messages, output)
             results = await execute_tools(messages, list(context.tools))
-            messages.extend(results.messages if hasattr(results, "messages") else results)
+            messages.extend(results.messages)
 
     async def aclose(self):
         pass

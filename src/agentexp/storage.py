@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
-from .config import ConfigurationError, load_entry
+from agentexp.config import ConfigurationError, load_entry
 
 
 class BusyError(RuntimeError):

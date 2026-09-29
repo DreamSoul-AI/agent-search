@@ -4,26 +4,63 @@ from __future__ import annotations
 import copy
 import importlib.metadata
 import os
-import signal
+import site
+import sysconfig
 import time
+from contextvars import ContextVar
 from pathlib import Path
 
 import psutil
 from inspect_ai import Epochs, eval as inspect_eval, eval_retry
-from inspect_ai.log import read_eval_log
+from inspect_ai.hooks import Hooks, hooks
 from inspect_ai.model import GenerateConfig, get_model
 
-from .benchmarks import apply_execution_limits, build_benchmark, scorer_spec
-from .config import ConfigurationError, Manifest, load_manifest, validate_entries
-from .models import ModelService, ModelServiceError, local_server, owned_process, recover_services
-from .solvers import check_adapter
-from .observations import active_index
-from .storage import (CleanupError, atomic_json, digest, entry_fingerprint, file_hash,
+from agentexp.benchmarks import apply_execution_limits, build_benchmark, scorer_spec
+from agentexp.config import ConfigurationError, Manifest, load_manifest, validate_entries
+from agentexp.models import ModelService, ModelServiceError, local_server, owned_process, recover_services
+from agentexp.agents.base import check_adapter
+from agentexp.progress import progress
+from agentexp.storage import (CleanupError, atomic_json, digest, entry_fingerprint, file_hash,
                       manifest_lock, read_json, redact, tree_hash, unique_directory)
 
 
+active_index = ContextVar("agentexp_active_index", default=None)
+
+
+@hooks(name="agentexp_index", description="Persist started round identities for crash accounting")
+class IndexHooks(Hooks):
+    def enabled(self):
+        # Inspect caches hook discovery before eval enters the sample context.
+        # Each callback is a no-op outside an agentexp invocation.
+        return True
+
+    async def on_sample_start(self, data):
+        current = active_index.get()
+        if current:
+            progress(f"Sample {data.summary.id} / epoch {data.summary.epoch}: started")
+            run_dir, index, unit = current
+            unit.setdefault("started_attempts", []).append({"sample_id": data.summary.id, "epoch": data.summary.epoch,
+                                                           "uuid": data.sample_id, "started_at": time.time()})
+            atomic_json(run_dir / "run.json", index)
+
+    async def on_sample_end(self, data):
+        if active_index.get():
+            sample = data.sample
+            status = 'error' if sample.error else 'limited' if sample.limit else 'completed'
+            scores = {name: score.value for name, score in (sample.scores or {}).items()}
+            progress(f"Sample {sample.id} / epoch {sample.epoch}: {status}; scores={scores}")
+
+
 def versions():
-    return {d.metadata["Name"].lower(): d.version for d in importlib.metadata.distributions() if d.metadata["Name"]}
+    # Source adapters may extend sys.path after preparation. Their checkout
+    # metadata is not an installed dependency; source files have their own
+    # fingerprints. Compare the evaluation interpreter's installed environment
+    # consistently across fresh processes and calls in a long-lived process.
+    paths = {sysconfig.get_path("purelib"), sysconfig.get_path("platlib")}
+    if site.ENABLE_USER_SITE:
+        user_site = site.getusersitepackages()
+        paths.update([user_site] if isinstance(user_site, str) else user_site)
+    return {d.metadata["Name"].lower(): d.version for d in importlib.metadata.distributions(path=sorted(paths)) if d.metadata["Name"]}
 
 
 def generation_config(manifest, variant):
@@ -47,7 +84,7 @@ def prepare(manifest: Manifest):
         if variant.model.type == "llama_cpp":
             variant.model.server_path = local_server(variant.model.server_path)
     validate_entries(manifest)
-    plan = {"schema_version": 1, "manifest": manifest.model_dump(), "versions": versions(),
+    plan = {"schema_version": 3, "manifest": manifest.model_dump(), "versions": versions(),
             "framework_sha256": framework_hash(), "entries": {}, "benchmarks": {}, "variants": {}}
     datasets = {}
     for variant in manifest.variants:
@@ -58,7 +95,7 @@ def prepare(manifest: Manifest):
                 "mmproj_sha256": file_hash(variant.model.mmproj_path) if variant.model.mmproj_path else None,
                 "benchmarks": {}}
         if variant.model.type == "llama_cpp":
-            from .models import server_arguments
+            from agentexp.models import server_arguments
             info["server_sha256"] = file_hash(variant.model.server_path)
             info["server_arguments"] = server_arguments(variant.model, variant.model.server_path)
         plan["variants"][variant.id] = info
@@ -66,6 +103,12 @@ def prepare(manifest: Manifest):
             plan["entries"][entry] = entry_fingerprint(entry)
         for benchmark in manifest.benchmarks:
             task = build_benchmark(benchmark, variant)
+            if "analyze_image" in {t["name"] for t in task.metadata["agentexp"]["tools"]} and "image" not in variant.model.modalities:
+                raise ConfigurationError(f"{variant.id}: analyze_image requires an image-capable experiment model")
+            if benchmark.factory == "agentexp.benchmarks.inspect:upstream_task":
+                for key, value in task.config.model_dump(exclude_none=True).items():
+                    if info["generation"].get(key) != value:
+                        raise ConfigurationError(f"Task generation constraint conflicts with experiment: {key}={value!r}")
             apply_execution_limits(task, manifest.execution)
             samples = list(task.dataset)
             for sample in samples:
@@ -81,6 +124,8 @@ def prepare(manifest: Manifest):
                 samples = samples[:benchmark.limit]
             if not samples:
                 raise ConfigurationError("Empty benchmark selection")
+            if hasattr(adapter, "validate_inputs"):
+                adapter.validate_inputs(samples, {t["name"] for t in task.metadata["agentexp"]["tools"]})
             dataset = {"name": benchmark.name, "samples": [s.model_dump(mode="json") for s in samples]}
             if task.metadata.get("agentexp_restore"):
                 dataset["task_restore"] = copy.deepcopy(task.metadata["agentexp_restore"])
@@ -131,10 +176,13 @@ def prepare(manifest: Manifest):
 
 def framework_hash():
     root = Path(__file__).parent
-    return digest({str(p.relative_to(root)): file_hash(p) for p in sorted(root.rglob("*.py"))})
+    return digest({str(p.relative_to(root)): file_hash(p) for p in sorted(root.rglob("*"))
+                   if p.is_file() and p.suffix in {".py", ".yaml"}})
 
 
 def check_snapshot(plan, run_dir=None):
+    if plan.get("schema_version") != 3:
+        raise ConfigurationError("Unsupported experiment snapshot version; start a new experiment")
     if plan["framework_sha256"] != framework_hash() or plan["versions"] != versions():
         raise ConfigurationError("Framework or dependency versions changed; original run cannot be resumed")
     for entry, fingerprint in plan["entries"].items():
@@ -165,7 +213,6 @@ def log_paths(run_dir, unit):
 
 
 def _execute(run_dir: Path, plan, index):
-    from .progress import progress
     progress(f"Run directory: {run_dir}")
     manifest = Manifest.model_validate(plan["manifest"])
     index.update(ended=False, exit_code=None, owner={"pid": os.getpid(), "created_at": psutil.Process().create_time()})
@@ -187,7 +234,7 @@ def _execute(run_dir: Path, plan, index):
                 progress(f"Model service: {variant.id}")
                 base_url, service_ref = service.prepare(variant.model, plan["variants"][variant.id]["model_sha256"])
                 if variant.model.type == "litellm":
-                    from . import litellm_provider  # registers the Inspect provider
+                    from agentexp.models import litellm  # registers the Inspect provider
                     model_name = f"agentexp_litellm/{variant.model.model_name}"
                     model_args = {"api_key_var": variant.model.api_key_env, "stream": variant.model.stream}
                 else:
@@ -204,12 +251,15 @@ def _execute(run_dir: Path, plan, index):
                                "benchmark": benchmark.name, "initial_snapshot": str(run_dir / "initial_state") if manifest.state_policy.initial_snapshot else None,
                                "generation": plan["variants"][variant.id]["generation"],
                                "model": model_name,
+                               "model_modalities": variant.model.modalities,
+                               "model_variant": variant.model.model_name,
+                               "execution_target": "local" if variant.model.type == "llama_cpp" else "cloud",
                                "execution": manifest.execution.model_dump(),
                                "context_size": variant.model.context_size if variant.model.type == "llama_cpp" else variant.model.context_window,
                                "required_evidence": sorted({evidence for group in manifest.comparisons if variant.id in group.variants
                                    for control, evidence in (("model", "model_calls"), ("generation", "model_calls"), ("tools", "tool_events"), ("intervention", "intervention")) if control in group.controlled}),
                                "intervention": manifest.intervention.model_dump(), "credential_envs": sorted(secret_envs)}
-                    frozen = {"path": str(run_dir / "data" / f"{benchmark.name}.json"),
+                    frozen = {"path": str(run_dir / "datasets" / f"{benchmark.name}.json"),
                               "sha256": plan["benchmarks"][benchmark.name]["sha256"]}
                     old_logs = log_paths(run_dir, unit)
                     recovering = unit["status"] == "running"
@@ -235,7 +285,7 @@ def _execute(run_dir: Path, plan, index):
                                 logs = eval_retry(str(old_logs[-1]), **options)
                             else:
                                 logs = inspect_eval(task, model=model, sample_id=plan["benchmarks"][benchmark.name]["sample_ids"],
-                                                    epochs=Epochs(manifest.execution.repetitions, benchmark.score.reducer),
+                                                    epochs=Epochs(manifest.execution.repetitions, benchmark.score.reducer if benchmark.score else "mean"),
                                                     **options)
                         finally:
                             active_index.reset(token)
@@ -291,7 +341,7 @@ def _execute(run_dir: Path, plan, index):
                      needs_attention=code in {2, 130})
         atomic_json(run_dir / "run.json", index)
         try:
-            from .reporter import generate_report
+            from agentexp.reporter import generate_report
             report = generate_report([run_dir])
             index["report"] = str(report)
         except Exception as exc:
@@ -309,15 +359,14 @@ def run_experiment(path: str | Path):
         return _new_run(source)
 
 
-def _new_run(source):
-    from .progress import progress
+def _new_run(source, *, manifest=None, run_dir=None):
     progress("Preparing experiment and freezing configuration/data")
-    manifest = load_manifest(source)
+    manifest = manifest or load_manifest(source)
     plan, datasets = prepare(manifest)
-    run_dir = unique_directory(Path(manifest.output.root))
+    run_dir = run_dir or unique_directory(Path(manifest.output.root))
     plan["source"] = str(source)
     for name, dataset in datasets.items():
-        atomic_json(run_dir / "data" / f"{name}.json", dataset)
+        atomic_json(run_dir / "datasets" / f"{name}.json", dataset)
     if manifest.state_policy.initial_snapshot:
         import shutil
         shutil.copytree(manifest.state_policy.initial_snapshot, run_dir / "initial_state")
@@ -329,6 +378,24 @@ def _new_run(source):
              "units": [{"variant": v.id, "benchmark": b.name, "status": "not_started", "ended": False,
                         "logs": [], "segments": []} for v in manifest.variants for b in manifest.benchmarks]}
     return _execute(run_dir, plan, index)
+
+
+def run_request(request: dict, *, base: Path | None = None):
+    """Name-based callers use the same manifest, lock, preparation and runner."""
+    from agentexp.config import manifest_from_mapping
+    base = (base or Path.cwd()).resolve()
+    manifest = manifest_from_mapping(request, base)
+    run_dir = unique_directory(Path(manifest.output.root))
+    progress(f"Request directory: {run_dir}")
+    atomic_json(run_dir / "request.original.json", redact({"request": request, "base": str(base)}))
+    source = run_dir / "request.json"
+    atomic_json(source, redact(manifest.model_dump(mode="json")))
+    with manifest_lock(source):
+        try:
+            return _new_run(source, manifest=manifest, run_dir=run_dir)
+        except Exception as exc:
+            atomic_json(run_dir / "preparation_error.json", redact({"stage": "prepare", "error": type(exc).__name__, "message": str(exc)}))
+            raise
 
 
 def resume_experiment(path: str | Path):
@@ -358,3 +425,40 @@ def _resume_run(run_dir, plan):
     index["resume_count"] += 1
     index["needs_attention"] = False
     return _execute(run_dir, plan, index)
+
+
+def scheduled_run(path, *, max_resumes=3, output_root=None):
+    if max_resumes < 0:
+        raise ValueError("max_resumes must be nonnegative")
+    source = Path(path).resolve()
+    with manifest_lock(source):
+        if output_root is None:
+            # Read only the discovery location. An edited experiment must not
+            # prevent recovery using the previous run's frozen configuration.
+            import yaml
+            raw = yaml.safe_load(source.read_text(encoding="utf-8"))
+            output_root = (source.parent / raw.get("output", {}).get("root", "./eval_results")).resolve()
+        runs = []
+        for index_path in Path(output_root).glob("*/run.json"):
+            index = read_json(index_path)
+            if os.path.normcase(index["source"]) == os.path.normcase(str(source)):
+                runs.append((index_path.parent, index))
+        runs.sort(key=lambda r: r[1]["created_at"], reverse=True)
+        if runs and runs[0][1].get("needs_attention"):
+            return runs[0][0], 2
+        unfinished = [(folder, index) for folder, index in runs if not index["ended"]]
+        if len(unfinished) > 1:
+            raise ConfigurationError("Multiple unfinished runs; choose one explicitly with resume")
+        if unfinished:
+            folder, index = unfinished[0]
+            if index.get("resume_count", 0) >= max_resumes:
+                index.update(needs_attention=True, reason="Scheduled recovery limit reached")
+                atomic_json(folder / "run.json", index)
+                return folder, 2
+            try:
+                return _resume_run(folder, read_json(folder / "manifest.lock.json"))
+            except Exception as exc:
+                index.update(needs_attention=True, reason=f"Scheduled resume failed: {exc}")
+                atomic_json(folder / "run.json", index)
+                raise
+        return _new_run(source)

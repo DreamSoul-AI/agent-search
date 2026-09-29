@@ -1,6 +1,6 @@
 import anyio
 from inspect_ai.model import ModelOutput
-from agentexp.solvers import AgentResult
+from agentexp.agents.base import AgentResult
 
 
 class FixtureAgent:
@@ -51,7 +51,7 @@ def create_agent(*, params):
 
 def lifelong_bash_tools(*, params):
     from agentexp.agents.lifelong_react import tools
-    from agentexp.benchmarks.deepswe import bash
+    from agentexp.benchmarks.sandbox import bash
     return [*tools(params=params), bash()]
 
 
@@ -67,7 +67,7 @@ def custom_metric(evidence, params):
     return {"value": len(evidence["results"]), "unit": "rounds", "direction": "none", "sample_count": len(evidence["results"])}
 
 
-from inspect_ai import Task, task
+from inspect_ai import task
 from inspect_ai.scorer import scorer, accuracy, Score
 from agentexp.benchmarks import bind_task, json_task
 

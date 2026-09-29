@@ -1,17 +1,25 @@
+from tests.conftest import write_experiment, edit_registry
 import json
 import os
 import sqlite3
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-import yaml
 from inspect_ai.log import read_eval_log
 
 from agentexp.runner import run_experiment
 
 SOURCE = str(Path(__file__).resolve().parents[2] / "python")
+
+
+@pytest.fixture(autouse=True)
+def isolate_kernel_import_path(monkeypatch):
+    # The adapter adds its source checkout to sys.path. Keep that test-local so
+    # later subprocess tests see the same dependency environment as their parent.
+    monkeypatch.setattr(sys, "path", sys.path.copy())
 
 
 @pytest.fixture
@@ -40,6 +48,12 @@ def lifelong_server(request):
                     name, args = (("bash", {"command": "echo partial; sleep 20 | cat", "timeout_seconds": 1}) if action == 1 else
                                   ("bash", {"command": "printf recovered", "timeout_seconds": 5}) if action == 2 else
                                   ("finish_task", {"answer": "42"}))
+                if mode in {'image', 'image_bad_path'}:
+                    name, args = ("analyze_image", {"path": "input_images/image_1.png", "instruction": "What number is shown?", "execution_target": "cloud"})
+                    if mode == 'image_bad_path' and action == 1:
+                        args['path'] = '../outside.png'
+                    elif action >= (3 if mode == 'image_bad_path' else 2):
+                        name, args = 'finish_task', {'answer': '42'}
                 message = {"role": "assistant", "content": "", "tool_calls": [
                     {"id": f"c{len(calls)}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
                 finish = "tool_calls"
@@ -66,16 +80,50 @@ def lifelong_server(request):
         worker.join()
 
 
+@pytest.mark.parametrize('lifelong_server', ['image', 'image_bad_path'], indirect=True)
+def test_native_image_tool_is_observed_and_receives_frozen_image(make_manifest, lifelong_server):
+    from PIL import Image
+    url, calls = lifelong_server
+    path, config = make_manifest(agent='agentexp.agents.lifelong_react:create_agent', params={'source_path': SOURCE},
+                                 base_url=url, repetitions=1, samples=[{'id': 'vision', 'input': [{'role':'user', 'content': [
+                                     {'type':'text','text':'Read the picture and submit the number.'},
+                                     {'type':'image','image':'number.png'}]}], 'target':'42'}])
+    Image.new('RGB', (16,16), 'white').save(path.parent / 'number.png')
+    config["agent_overrides"] = {"v0": {"tools": {'factory':'agentexp.agents.lifelong_react:tools', 'params':{'source_path':SOURCE,'analyze_image':True}}}}
+    with edit_registry(path, "models") as registry:
+        registry["profiles"]["model"]["model"].update(context_window=32768, modalities=['text','image'])
+    config['execution'].update(timeout_seconds_per_task=30, max_turns_per_task=8)
+    write_experiment(path, config)
+    run, code = run_experiment(path)
+    sample=read_eval_log(next(run.rglob('*.eval')), resolve_attachments=True).samples[0]
+    assert code == 0, sample.error
+    assert sample.scores['exact'].value == 'C'
+    vision = [c for c in calls if any(isinstance(m.get('content'),list) for m in c['messages'])]
+    assert len(vision) == 1 and not vision[0].get('tools')
+    assert vision[0]['messages'][-1]['content'][1]['image_url']['url'].startswith('data:image/png;base64,')
+    assert isinstance(calls[0]['messages'][-1]['content'], str)
+    assert sum(u.total_tokens for u in sample.model_usage.values()) == 13 * len(calls)
+    assert list((run/'artifacts').rglob('image_1.png'))
+    assert not list((run/'workspaces').iterdir())
+    events=[e.data for e in sample.events if e.event=='info' and isinstance(e.data,dict)]
+    assert len([e for e in events if e.get('kind')=='image_analysis_completed']) == 1
+    results=[e['payload'] for e in events if e.get('kind')=='tool_result' and e['payload']['name']=='analyze_image']
+    assert results[-1]['is_error'] is False
+    if len(results)==2:
+        assert results[0]['is_error'] is True and 'workspace-relative' in results[0]['content']
+
+
 @pytest.mark.parametrize("max_turns", [8, 1])
 @pytest.mark.parametrize("lifelong_server", [False, True], indirect=True)
 def test_real_kernel_think_intervention_submission_and_limits(make_manifest, lifelong_server, max_turns):
     url, calls = lifelong_server
     path, config = make_manifest(agent="agentexp.agents.lifelong_react:create_agent", params={"source_path": SOURCE},
                                  base_url=url, repetitions=1, samples=[{"id": "one", "input": "What is 17+25?", "target": "42"}])
-    config["variants"][0]["tools"] = {"factory": "agentexp.agents.lifelong_react:tools", "params": {"source_path": SOURCE}}
-    config["variants"][0]["model"]["context_window"] = 32768
+    config["agent_overrides"] = {"v0": {"tools": {"factory": "agentexp.agents.lifelong_react:tools", "params": {"source_path": SOURCE}}}}
+    with edit_registry(path, "models") as registry:
+        registry["profiles"]["model"]["model"]["context_window"] = 32768
     config["execution"].update(timeout_seconds_per_task=30, max_turns_per_task=max_turns)
-    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    write_experiment(path, config)
     run, code = run_experiment(path)
     logs = [read_eval_log(p) for p in run.rglob("*.eval")]
     sample = logs[0].samples[0]
@@ -104,7 +152,7 @@ def test_real_kernel_think_intervention_submission_and_limits(make_manifest, lif
 @pytest.mark.parametrize('lifelong_server', ['bash'], indirect=True)
 @pytest.mark.parametrize('failure', ['timeout', 'nonzero', 'infrastructure'])
 def test_lifelong_receives_command_errors_and_continues(make_manifest, lifelong_server, monkeypatch, failure):
-    from agentexp.benchmarks.deepswe import _clients
+    from agentexp.benchmarks.sandbox import _clients
     url, calls = lifelong_server
     executed = []
     class Client:
@@ -116,14 +164,15 @@ def test_lifelong_receives_command_errors_and_continues(make_manifest, lifelong_
             return dict(stdout='partial-result-only' if first else 'recovered', stderr='',
                         return_code=(124 if failure == 'timeout' else 7) if first else 0,
                         timed_out=first and failure == 'timeout')
-    monkeypatch.setattr('agentexp.benchmarks.deepswe.store', lambda: {'agentexp_pier_id': 'test-kernel'})
+    monkeypatch.setattr('agentexp.benchmarks.sandbox.store', lambda: {'sandbox_id': 'test-kernel'})
     monkeypatch.setitem(_clients, 'test-kernel', Client())
     path, config = make_manifest(agent='agentexp.agents.lifelong_react:create_agent', params={'source_path': SOURCE},
                                  base_url=url, repetitions=1, samples=[{'id': 'one', 'input': 'Run the check.', 'target': '42'}])
-    config['variants'][0]['tools'] = {'factory': 'tests.plugins:lifelong_bash_tools', 'params': {'source_path': SOURCE}}
-    config['variants'][0]['model']['context_window'] = 32768
+    config["agent_overrides"] = {"v0": {"tools": {'factory': 'tests.plugins:lifelong_bash_tools', 'params': {'source_path': SOURCE}}}}
+    with edit_registry(path, "models") as registry:
+        registry["profiles"]["model"]["model"]['context_window'] = 32768
     config['execution']['timeout_seconds_per_task'] = 30
-    path.write_text(yaml.safe_dump(config), encoding='utf-8')
+    write_experiment(path, config)
     run, code = run_experiment(path)
     sample = read_eval_log(next(run.rglob('*.eval')), resolve_attachments=True).samples[0]
     assert sample.metadata['agentexp']['cleanup_error'] is None
@@ -146,33 +195,44 @@ def test_lifelong_receives_command_errors_and_continues(make_manifest, lifelong_
 @pytest.mark.skipif(os.environ.get('AGENTEXP_TEST_DOCKER') != '1', reason='Explicit Docker integration check')
 @pytest.mark.parametrize('lifelong_server', ['bash'], indirect=True)
 @pytest.mark.parametrize('benchmark,task_id', [
-    ('deepswe', 'abs-module-cache-flags'),
-    ('terminal_bench_2_1', 'openssl-selfsigned-cert'),
-    ('terminal_bench_2_1', 'adaptive-rejection-sampler'),
+    ('deep_swe', 'abs-module-cache-flags'),
+    ('terminal_bench_v2_1', 'openssl-selfsigned-cert'),
+    ('terminal_bench_v2_1', 'adaptive-rejection-sampler'),
 ])
-def test_real_sandbox_lifelong_timeout_recovery(make_manifest, lifelong_server, benchmark, task_id):
+def test_real_sandbox_lifelong_timeout_recovery(make_manifest, lifelong_server, benchmark, task_id, monkeypatch):
     from agentexp.config import load_manifest
     from agentexp.progress import progress_output
     root = Path(__file__).resolve().parents[1]
-    experiment = 'coding_pilot.yaml' if benchmark == 'deepswe' else 'terminal_pilot.yaml'
-    selected = load_manifest(root / 'configs/experiments' / experiment).benchmarks[0].model_dump()
-    selected['params']['task_ids'] = [task_id]
+    selected = {"limit": 1}
+    if benchmark == 'deep_swe':
+        selected['params'] = {'extra_params': {'task_ids': [task_id]}}
+    else:
+        # Exercise the actual upstream catalog and freeze only this native task.
+        from agentexp.benchmarks import evalscope
+        original_call = evalscope.call
+        def select_task(python, action, **request):
+            result = original_call(python, action, **{**request, 'limit': None}) if action == 'prepare' else original_call(python, action, **request)
+            if action == 'prepare':
+                return [s for s in result if s['metadata']['name'].rsplit('/', 1)[-1] == task_id]
+            return result
+        monkeypatch.setattr(evalscope, 'call', select_task)
     url, calls = lifelong_server
     path, config = make_manifest(agent='agentexp.agents.lifelong_react:create_agent', params={'source_path': SOURCE},
                                  base_url=url, repetitions=1)
-    config['variants'][0]['tools'] = {'factory': 'agentexp.agents.lifelong_react:tools', 'params': {'source_path': SOURCE}}
-    config['variants'][0]['model']['context_window'] = 32768
-    config['benchmarks'] = [selected]
+    config["agent_overrides"] = {"v0": {"tools": {'factory': 'agentexp.agents.lifelong_react:tools', 'params': {'source_path': SOURCE}}}}
+    with edit_registry(path, "models") as registry:
+        registry["profiles"]["model"]["model"]['context_window'] = 32768
+    config["matrix"]["benchmarks"] = [benchmark]
+    config["benchmark_overrides"] = {benchmark: selected}
     # Retain Docker/official verification evidence alongside other manual checks.
     config['output']['root'] = str(root / 'eval_results')
     config['execution'].update(concurrency=1, timeout_seconds_per_task=None)
-    path.write_text(yaml.safe_dump(config), encoding='utf-8')
+    write_experiment(path, config)
     with progress_output():
         run, code = run_experiment(path)
     sample = read_eval_log(next(run.rglob('*.eval'))).samples[0]
     assert code == 0 and not sample.error, sample.error
-    score = 'deepswe_reward' if benchmark == 'deepswe' else 'terminal_bench_reward'
-    assert sample.scores[score].value == 0  # No task solution submitted.
+    assert list(sample.scores['evalscope_score'].value.values()) == [0]  # No solution submitted.
     assert sample.metadata['agentexp']['cleanup_error'] is None
     assert len(calls) == 3
     error_messages = [m['content'] for m in calls[1]['messages'] if m['role'] == 'tool']

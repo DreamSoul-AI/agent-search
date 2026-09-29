@@ -4,8 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .config import ConfigurationError
-from .storage import file_hash, read_json
+from agentexp.config import ConfigurationError
+from agentexp.storage import file_hash, read_json
 
 # Defaults inherited from the lower-layer router's [*] section. Variant options
 # override these; the complete resolved set is frozen in the experiment.
