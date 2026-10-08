@@ -12,6 +12,35 @@ from agentexp.runner import prepare, resume_experiment, run_experiment
 from agentexp.storage import manifest_lock, read_json
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing violations")
+@pytest.mark.parametrize("persistent", [False, True])
+def test_atomic_manifest_survives_windows_readers(tmp_path, monkeypatch, persistent):
+    from agentexp import storage
+    path = tmp_path / "run.json"
+    storage.atomic_json(path, {"old": True})
+    replace = storage.os.replace
+    attempts = []
+    def locked(source, target):
+        attempts.append(target)
+        if persistent or len(attempts) < 3:
+            error = PermissionError("File temporarily held by reader")
+            error.winerror = 32
+            raise error
+        replace(source, target)
+    monkeypatch.setattr(storage.os, "replace", locked)
+    monkeypatch.setattr(storage.time, "sleep", lambda _: None)
+    if persistent:
+        with pytest.raises(PermissionError):
+            storage.atomic_json(path, {"new": True})
+        assert read_json(path) == {"old": True}
+        assert len(attempts) == 7
+    else:
+        storage.atomic_json(path, {"new": True})
+        assert read_json(path) == {"new": True}
+        assert len(attempts) == 3
+    assert not list(tmp_path.glob("*.tmp"))
+
+
 def test_real_inspect_tool_loop_and_report(make_manifest, endpoint):
     url, requests = endpoint
     path, config = make_manifest(agent="agentexp.agents.react:create_agent", variants=2, base_url=url, tools="agentexp.tools:arithmetic")

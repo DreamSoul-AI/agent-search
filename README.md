@@ -9,7 +9,7 @@
 
 ```powershell
 py -3.13 -m venv .venv
-.venv/Scripts/python.exe -m pip install -e '.[test,lifelong]' -c requirements/inspect-windows-py313.lock
+.venv/Scripts/python.exe -m pip install -e '.[test,lifelong,benchmarks]' -c requirements/inspect-windows-py313.lock
 py -3.12 -m venv .evalscope-venv
 .evalscope-venv/Scripts/python.exe -m pip install -r requirements/evalscope.txt -c requirements/evalscope-windows-py312.lock
 ```
@@ -27,6 +27,10 @@ Inspect Evals 0.19.0 要求 `datasets>=4.8.5`，EvalScope 1.12.0 的 ModelScope 
 
 沙箱基准需要 Linux Docker 服务，以及相应任务的镜像、构建依赖和网络访问。
 
+Inspect 默认 Docker 评分保留官方镜像和生命周期；超过 Windows 命令长度上限的命令通过标准输入传入容器，完整保留参数和测试用例。自定义镜像、工具环境及 EvalScope 评分沙箱是否接入，须查看逐项验收记录。
+
+EvalScope 的已接入代码评分使用官方 ms-enclave 沙箱和测试程序。准备阶段获取上游镜像或执行其构建配方，并冻结本地镜像 ID；评分容器禁用网络、不挂载宿主目录，正常结束和取消时均清理本次容器。环境故障单独报错。每轮原始分数及轮次位置交回 EvalScope 官方聚合器，保留原生多轮 pass@k。
+
 ## 使用
 
 ```powershell
@@ -38,6 +42,18 @@ Inspect Evals 0.19.0 要求 `datasets>=4.8.5`，EvalScope 1.12.0 的 ModelScope 
 ```
 
 `benchmarks` 列出安装版本的目录、按优先级选择的来源和版本；`not_checked` 表示尚未验证该任务与 Agent 的组合，不能等同于全部可运行。`validate` 会加载所选题目并检查有效配置；正式实验前应先跑少量样本。
+
+当前逐项准备、实机验收和待处理项见 [BENCHMARK_READINESS.md](BENCHMARK_READINESS.md)。需要裁判／模拟用户模型、搜索服务或专属账户的项目单独记录，未用占位配置标记就绪。
+
+同名及已确认的异名重复均优先使用 Inspect Evals。例如 MMMLU 使用 `mmlu_0_shot` / `mmlu_5_shot` 的 `language` 参数；EvalScope `agieval` 只补充 Inspect 未提供的 12 个子集，`race` 只补充 middle。不同版本的基准保持独立。来源选择不表示协议已支持。
+
+`upstream_text_pilot.yaml` 和 `upstream_extended_pilot.yaml` 是本机 ReAct + Qwen3.5-9B 的单题接通验收配置。移除 `benchmark_overrides` 中的 `limit` 才运行完整所选题集；单题通过不能作为完整能力成绩或所有配置组合都已验证的证明。原生生成参数约束由各基准默认配置分别保留。
+
+EvalScope 的 NER micro F1、代码 pass@k 等指标直接聚合所有原始轮次，不先平均每题分数。Inspect 声明的内置 epoch reducers 原样保留，每种汇总分别出现在报告中；主指标只能从上游声明中选择。MBPP 的原生 `pass_at_5` 要求至少 5 轮，轮数不足会在运行前报错。`upstream_code_pilot.yaml` 使用官方 Docker 评分，每项一题、5 轮。
+
+APPS 的共享配置通过上游公开参数将任务 `token_limit` 从默认 1500 调为 8192，支持当前模型的推理长度；报告保留这一参数差异。BOLD 使用官方毒性、情感和 regard 三项本地评分器，主指标选择毒性分量，不定义综合公平性分数。
+
+RefCOCO 保留默认 `bbox` 描述模式，主指标取官方 CIDEr，其余六项指标也保留。`extra_params.eval_mode` 可选 `seg` 描述或 `bbox_rec` 定位；定位模式需将主指标路径设为 `iou`。三种模式均已抽样实测。官方 tokenizer / METEOR 使用 EvalScope 环境内固定版本的 Java，不依赖系统 Java 或全局 PATH。
 
 也可使用同一矩阵解析流程直接指定名称：
 
@@ -75,12 +91,16 @@ output:
 ```
 
 上例存放于 `configs/experiments/`；默认读取三份共享注册文件，也可用 `registry.models/agents/benchmarks` 明确指定文件。
-`generation` 覆盖模型默认生成参数；`agent_overrides` 接受 `params/tools`；`benchmark_overrides` 接受 `params/limit/primary`。模型和基准使用确切名称，不接受来源前缀或旧基准别名。
+`generation` 覆盖模型默认生成参数；`agent_overrides` 接受 `params/tools`；`benchmark_overrides` 接受 `params/limit/primary/generation`。模型和基准使用确切名称，不接受来源前缀或旧基准别名。
+
+生成参数依次合并：模型配置 → 实验 `generation` → 基准默认 `generation` → `benchmark_overrides.<name>.generation`。Winogrande 的 64 token、LingOly-Too 的 12000 token 等原生要求已写入基准默认配置，可以放在同一个矩阵中运行。每个基准的最终参数单独冻结并在报告中展示；不允许覆盖执行并发、缓存或工具协议，也不会放宽上游明确声明的生成约束。
 
 `configs/benchmarks.yaml` 只包含运行环境、基准默认参数/主指标选择以及真正自建的工厂：
 
 ```yaml
 defaults:
+  winogrande:
+    generation: {max_tokens: 64}
   mmmu_pro:
     params:
       extra_params: {dataset_format: "standard (10 options)"}
@@ -99,12 +119,13 @@ custom:
 | 基准 | 来源 | 协议 |
 | --- | --- | --- |
 | GSM8K、GPQA Diamond、MMLU | Inspect Evals 0.19.0 | 保留官方提示词、生成约束、答案提取与评分 |
+| HumanEval、MBPP、APPS | Inspect Evals 0.19.0 | 指定 Agent 生成代码，Inspect 官方 Docker 环境执行原生测试 |
 | MMMU-Pro | EvalScope 1.12.0 | 使用上游多模态提示词与解析，支持 4/10 选项和 vision |
 | DeepSWE | EvalScope 1.12.0 + Pier 0.3.1 | 上游获取题集，指定 Agent 解题，按官方任务配置验收 |
 | Terminal-Bench 2.1 | EvalScope 1.12.0 + Harbor 0.23.0 | 上游获取题集，指定 Agent 操作任务环境，官方验收 |
 | arithmetic / 自建 JSONL | 自建 Task | 稳定样本 ID、exact 评分 |
 
-Inspect 来源目前支持已验证的文本提示构造与一次生成回调协议；特殊沙箱、多轮控制流或媒体协议需要明确适配。目录中的其他任务不代表已验证支持。
+Inspect 来源目前支持已验证的文本／图片提示构造与一次生成回调协议，以及使用官方默认 Docker 环境的代码评分。默认镜像须先通过 `docker pull aisiuk/inspect-tool-support` 准备；实验冻结镜像的仓库摘要，Inspect 负责容器启动、评分与清理。自定义沙箱、多轮控制流或其他媒体协议需要明确适配。目录中的其他任务不代表已验证支持。
 EvalScope 桥接复用数据加载、提示构造、答案提取、规则评分和聚合；内置 Agent、额外裁判模型、批量评分及特殊工具协议不会被静默执行。需要这些能力但尚无桥接的任务明确拒绝。
 
 MMLU 的非 CoT 协议要求 Agent 声明单次生成能力并且不使用执行工具。Lifelong 图像题需要 VLM 模型及 `analyze_image`。不能以普通 MMMU 替代 MMMU-Pro。
@@ -130,13 +151,15 @@ eval_results/<run_id>/
 
 报告展示每题冻结正文、评分和过程证据，并链接原始文件。图片以 data URI 冻结，保证恢复不重新取图片；沙箱环境不复制进 JSON，而是保存任务路径和文件指纹，运行前检查变化。参考答案仅供评测和人工检查，不属于 Agent 输入。
 
-新实验每次分配独立目录；恢复使用原快照，不重新选择来源和下载题目。当前快照格式为 3；旧实验文件不删除，新程序不提供旧格式恢复或报告重算兼容。此前已生成的 Markdown/JSON 报告仍可直接打开。
+静态 WebP 保留原始冻结字节，在本地 llama.cpp 模型请求边界无损编码为 PNG，避免模型服务无法解码；不丢弃动画帧。Inspect 默认 Docker 评分环境另将官方 Compose 配置与镜像摘要冻结到任务配方，仍由 Inspect 执行原生评分。
+
+新实验每次分配独立目录；恢复使用原快照，不重新选择来源和下载题目。当前快照格式为 4，包含每个基准的有效生成参数；旧实验文件不删除，新程序不提供旧格式恢复或报告重算兼容。此前已生成的 Markdown/JSON 报告仍可直接打开。
 MMMU-Pro 等基准更换上游实现后，提示词和判分协议可能与旧实现不同，新旧分数不能默认直接比较。DeepSWE 保留官方任务的共享/独立校验模式并记录在样本元数据中；当前 EvalScope 题包与旧手动题包的模式不同。Terminal-Bench 的 EvalScope 评分器拒绝带异常信息的结果（包括官方 AgentTimeoutError），按上游规则记为评分错误，不自行改成得分 0。
 
 ## 代码职责与验证
 
 ```text
-configs/                 # 共享定义、两个实验示例
+configs/                 # 共享定义、实验矩阵与分组验收配置
 src/agentexp/
   agents/                # 接入契约、ReAct、Lifelong、图像输入
   benchmarks/            # 来源解析、Task 接入、评分声明、公共沙箱桥接

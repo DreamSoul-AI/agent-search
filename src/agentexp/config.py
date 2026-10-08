@@ -89,7 +89,7 @@ class Variant(StrictModel):
 class ScoreConfig(StrictModel):
     scorer: str
     metric: str
-    reducer: str = "mean"
+    reducer: str | None = None
     path: list[str] = Field(default_factory=list)
     input_key: str | None = None
 
@@ -100,6 +100,7 @@ class Benchmark(StrictModel):
     params: dict[str, Any] = Field(default_factory=dict)
     limit: Positive | None = None
     score: ScoreConfig | None = None
+    generation: dict[str, Any] = Field(default_factory=dict)
 
 
 CONTROLLED = {"model", "generation", "tools", "benchmarks", "execution", "state_policy", "intervention"}
@@ -255,37 +256,44 @@ def manifest_from_mapping(raw: dict, base: Path) -> Manifest:
     return Manifest.model_validate(data)
 
 
-def validate_entries(manifest: Manifest):
+def validate_generation_settings(generation, model):
     from inspect_ai.model import GenerateConfig
+    unknown = set(generation) - GenerateConfig.model_fields.keys()
+    owned = set(generation) & {"cache", "max_retries", "timeout", "max_connections"}
+    unsupported = set(generation) & {"fallback_models", "batch", "internal_tools", "adaptive_connections"}
+    if unknown or owned or unsupported or generation.get("num_choices", 1) != 1:
+        raise ConfigurationError(f"Unsupported generation fields: {unknown}; execution-owned fields: {owned}")
+    if set(generation.get("extra_body", {})) & {"model", "messages", "tools", "tool_choice", "stream", "n"}:
+        raise ConfigurationError("extra_body cannot override model, conversation or tool protocol")
+    GenerateConfig(**generation)
+    if model.type == "llama_cpp" and "cache_prompt" in generation.get("extra_body", {}):
+        raise ConfigurationError("Set model.cache_prompt instead of generation.extra_body.cache_prompt")
+    if model.type == "litellm":
+        from agentexp.models.litellm import validate_generation
+        validate_generation(generation)
+
+
+def validate_entries(manifest: Manifest):
+    from agentexp.models.catalog import merge_generation
     import locale
     if locale.getpreferredencoding(False).lower().replace("-", "") != "utf8":
         raise ConfigurationError("Inspect requires UTF-8 mode: launch with python -X utf8 -m agentexp (or PYTHONUTF8=1)")
     for variant in manifest.variants:
         check_signature(variant.agent, params=variant.agent_params)
         check_signature(variant.tools.factory, params=variant.tools.params)
-        unknown = set(variant.generation) - GenerateConfig.model_fields.keys()
-        owned = set(variant.generation) & {"cache", "max_retries", "timeout", "max_connections"}
-        unsupported = set(variant.generation) & {"fallback_models", "batch", "internal_tools", "adaptive_connections"}
-        if unknown or owned or unsupported or variant.generation.get("num_choices", 1) != 1:
-            raise ConfigurationError(f"Unsupported generation fields: {unknown}; execution-owned fields: {owned}")
-        if set(variant.generation.get("extra_body", {})) & {"model", "messages", "tools", "tool_choice", "stream", "n"}:
-            raise ConfigurationError("extra_body cannot override model, conversation or tool protocol")
-        GenerateConfig(**variant.generation)
         model = variant.model
-        if model.type == "llama_cpp" and "cache_prompt" in variant.generation.get("extra_body", {}):
-            raise ConfigurationError("Set model.cache_prompt instead of generation.extra_body.cache_prompt")
+        validate_generation_settings(variant.generation, model)
         if model.api_key_env and not os.environ.get(model.api_key_env):
             raise ConfigurationError(f"Missing credential environment variable: {model.api_key_env}")
         for file in (model.model_path, model.mmproj_path, model.server_path):
             if file and not Path(file).is_file():
                 raise ConfigurationError(f"Model/server file missing: {file}")
-        if model.type == "litellm":
-            from agentexp.models.litellm import validate_generation
-            validate_generation(variant.generation)
     from agentexp.storage import redact
     if redact(manifest.model_dump()) != manifest.model_dump():
         raise ConfigurationError("Inline credentials are not allowed; pass environment variable names")
     for benchmark in manifest.benchmarks:
+        for variant in manifest.variants:
+            validate_generation_settings(merge_generation(variant.generation, benchmark.generation), variant.model)
         check_signature(benchmark.factory, params=benchmark.params, agent="", agent_params={}, tools={}, frozen_data=None, runtime={})
     for metric in manifest.metrics.custom:
         check_signature(metric.function, evidence={}, params=metric.params)
@@ -446,8 +454,12 @@ def expand_experiment(raw: dict, base: Path) -> dict:
     for key in matrix.benchmarks:
         benchmark = resolve_benchmark(key, benchmark_registry)
         override = copy.deepcopy(overrides.get(key, {}))
-        if not isinstance(override, dict) or set(override) - {"params", "limit", "primary"}:
-            raise ConfigurationError("Benchmark overrides accept params, limit and primary")
+        if not isinstance(override, dict) or set(override) - {"params", "limit", "primary", "generation"}:
+            raise ConfigurationError("Benchmark overrides accept params, limit, primary and generation")
+        benchmark_generation = override.pop("generation", {})
+        if not isinstance(benchmark_generation, dict):
+            raise ConfigurationError("Benchmark generation must be a mapping")
+        benchmark["generation"] = merge_generation(benchmark.get("generation", {}), benchmark_generation)
         task_params = benchmark["params"]["task_params"] if benchmark["factory"] in {"agentexp.benchmarks.inspect:upstream_task", "agentexp.benchmarks.evalscope:upstream_task"} else benchmark["params"]
         task_params.update(resolve_params(override.pop("params", {}), base))
         if "primary" in override:

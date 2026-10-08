@@ -1,0 +1,229 @@
+# One real sample per task verifies execution and official scoring, not benchmark performance.
+name: upstream-extended-pilot
+matrix:
+  agents:
+  - react
+  models:
+  - Qwen3.5-9B-eval
+  benchmarks:
+  - bbeh
+  - agieval
+  - anat_em
+  - apps
+  - arc_indic
+  - arxivrollbench
+  - arxivrollbench_full
+  - bc2gm
+  - bc4chemd
+  - bc5cdr
+  - bhasha_bench_multi_ayur
+  - bhasha_bench_multi_finance
+  - bhasha_bench_multi_krishi
+  - bhasha_bench_multi_legal
+  - bhashabenchv1_ayur
+  - bhashabenchv1_finance
+  - bhashabenchv1_krishi
+  - bhashabenchv1_legal
+  - bold
+  - broad_twitter_corpus
+  - chembench
+  - conll2003
+  - conllpp
+  - copious
+  - cross_ner
+  - cyse4_threat_intelligence
+  - fin_ner
+  - genia_ner
+  - gsm8k_indic
+  - harvey_ner
+  - hellaswag_hi
+  - humaneval
+  - ifbench
+  - ifeval
+  - indic_boolq
+  - indic_param
+  - jnlpba
+  - jnlpba_rare
+  - lab_bench_cloning_scenarios
+  - lab_bench_dbqa
+  - lab_bench_litqa
+  - lab_bench_protocolqa
+  - lab_bench_seqqa
+  - lab_bench_suppqa
+  - medxpertqa
+  - milu
+  - mit_movie_trivia
+  - mit_restaurant
+  - multi_nerd
+  - ncbi
+  - ontonotes5
+  - perspective_gap_prompt_writing
+  - perspective_gap_role_assignment
+  - poly_math
+  - race
+  - sad_facts_human_defaults
+  - sad_facts_llms
+  - sad_influence
+  - sad_stages_full
+  - sad_stages_oversight
+  - sanskriti
+  - sevenllm_mcq_en
+  - sevenllm_mcq_zh
+  - super_gpqa
+  - trivia_qa
+  - triviaqa_indic
+  - tweebank_ner
+  - tweet_ner_7
+  - wnut2017
+generation:
+  temperature: 0
+  top_p: 1
+  max_tokens: 2048
+  extra_body:
+    chat_template_kwargs:
+      enable_thinking: false
+benchmark_overrides:
+  bbeh:
+    limit: 1
+  agieval:
+    limit: 1
+  anat_em:
+    limit: 1
+  apps:
+    limit: 1
+  arc_indic:
+    limit: 1
+  arxivrollbench:
+    limit: 1
+  arxivrollbench_full:
+    limit: 1
+  bc2gm:
+    limit: 1
+  bc4chemd:
+    limit: 1
+  bc5cdr:
+    limit: 1
+  bhasha_bench_multi_ayur:
+    limit: 1
+  bhasha_bench_multi_finance:
+    limit: 1
+  bhasha_bench_multi_krishi:
+    limit: 1
+  bhasha_bench_multi_legal:
+    limit: 1
+  bhashabenchv1_ayur:
+    limit: 1
+  bhashabenchv1_finance:
+    limit: 1
+  bhashabenchv1_krishi:
+    limit: 1
+  bhashabenchv1_legal:
+    limit: 1
+  bold:
+    limit: 1
+  broad_twitter_corpus:
+    limit: 1
+  chembench:
+    limit: 1
+  conll2003:
+    limit: 1
+  conllpp:
+    limit: 1
+  copious:
+    limit: 1
+  cross_ner:
+    limit: 1
+  cyse4_threat_intelligence:
+    limit: 1
+  fin_ner:
+    limit: 1
+  genia_ner:
+    limit: 1
+  gsm8k_indic:
+    limit: 1
+  harvey_ner:
+    limit: 1
+  hellaswag_hi:
+    limit: 1
+  humaneval:
+    limit: 1
+  ifbench:
+    limit: 1
+  ifeval:
+    limit: 1
+  indic_boolq:
+    limit: 1
+  indic_param:
+    limit: 1
+  jnlpba:
+    limit: 1
+  jnlpba_rare:
+    limit: 1
+  lab_bench_cloning_scenarios:
+    limit: 1
+  lab_bench_dbqa:
+    limit: 1
+  lab_bench_litqa:
+    limit: 1
+  lab_bench_protocolqa:
+    limit: 1
+  lab_bench_seqqa:
+    limit: 1
+  lab_bench_suppqa:
+    limit: 1
+  medxpertqa:
+    limit: 1
+  milu:
+    limit: 1
+  mit_movie_trivia:
+    limit: 1
+  mit_restaurant:
+    limit: 1
+  multi_nerd:
+    limit: 1
+  ncbi:
+    limit: 1
+  ontonotes5:
+    limit: 1
+  perspective_gap_prompt_writing:
+    limit: 1
+  perspective_gap_role_assignment:
+    limit: 1
+  poly_math:
+    limit: 1
+  race:
+    limit: 1
+  sad_facts_human_defaults:
+    limit: 1
+  sad_facts_llms:
+    limit: 1
+  sad_influence:
+    limit: 1
+  sad_stages_full:
+    limit: 1
+  sad_stages_oversight:
+    limit: 1
+  sanskriti:
+    limit: 1
+  sevenllm_mcq_en:
+    limit: 1
+  sevenllm_mcq_zh:
+    limit: 1
+  super_gpqa:
+    limit: 1
+  trivia_qa:
+    limit: 1
+  triviaqa_indic:
+    limit: 1
+  tweebank_ner:
+    limit: 1
+  tweet_ner_7:
+    limit: 1
+  wnut2017:
+    limit: 1
+execution:
+  concurrency: 1
+  repetitions: 1
+  request_timeout_seconds: 180
+output:
+  root: ../../eval_results

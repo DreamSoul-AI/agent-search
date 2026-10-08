@@ -8,6 +8,20 @@ from agentexp.storage import read_json
 from tests.conftest import write_experiment, edit_registry
 
 
+def test_single_epoch_report_uses_official_numeric_reducer():
+    from agentexp.metrics import primary_metric
+    from agentexp.benchmarks.inspect import encode
+    from inspect_evals.bbeh.bbeh import harmonic_mean_across_tasks
+    spec = {'metric': 'inspect_evals/harmonic_mean_across_tasks',
+            'metric_restore': encode(harmonic_mean_across_tasks(), 'metric'),
+            'metric_module': 'inspect_evals.bbeh.bbeh', 'reducer': 'mean'}
+    rows = [{'sample_id': i, 'score': {'value': value}, 'sample_metadata': {'task': str(i)}}
+            for i, value in enumerate(['C', 'I'])]
+    result = primary_metric(rows, spec, 1)
+    # The pinned official implementation offsets per-task means by 0.01.
+    assert result['value'] == pytest.approx(0.01980392156862745)
+
+
 def test_report_reads_logs_and_aggregates_once(make_manifest, monkeypatch):
     import agentexp.metrics as metrics
     import agentexp.reporter as reporter
@@ -16,22 +30,22 @@ def test_report_reads_logs_and_aggregates_once(make_manifest, monkeypatch):
     path, _ = make_manifest(variants=2, repetitions=1)
     run, code = run_experiment(path)
     assert code == 0
-    native_read, native_create = reporter.read_eval_log, metrics.registry_create
+    native_read, native_create = reporter.read_eval_log, metrics.decode
     reads, aggregates = [], []
 
     def read(path):
         reads.append(path)
         return native_read(path)
 
-    def create(kind, name, **params):
-        compute = native_create(kind, name, **params)
+    def create(spec):
+        compute = native_create(spec)
         def measured(scores):
-            aggregates.append(name)
+            aggregates.append(spec['name'])
             return compute(scores)
         return measured
 
     monkeypatch.setattr(reporter, "read_eval_log", read)
-    monkeypatch.setattr(metrics, "registry_create", create)
+    monkeypatch.setattr(metrics, "decode", create)
     report = build_report([run])
     primary = report["tables"][0]["score_spec"]["metric"]
     assert aggregates.count(primary) == 2  # One per variant, including paired comparisons.
@@ -47,16 +61,17 @@ def test_report_reads_logs_and_aggregates_once(make_manifest, monkeypatch):
 def test_aggregate_reuse_preserves_paths_subsets_and_metadata(monkeypatch):
     from agentexp.metrics import primary_metric
     calls = []
-    def create(kind, name, **params):
+    def create(spec):
+        params = spec['params']
         def compute(scores):
             calls.append(scores)
             return {"sum": sum(s.score.value * s.sample_metadata["weight"] for s in scores) * params["scale"],
                     "count": len(scores)}
         return compute
-    monkeypatch.setattr("agentexp.metrics.registry_create", create)
+    monkeypatch.setattr("agentexp.metrics.decode", create)
     rows = [{"sample_id": sid, "score": {"value": value}, "sample_metadata": {"weight": 1}}
             for sid, value in (("a", 1), ("b", 3))]
-    spec = {"metric": "fixture", "metric_params": {"scale": 2}, "reducer": "mean", "path": ["sum"]}
+    spec = {"metric": "fixture", "metric_restore": {"params": {"scale": 2}}, "reducer": "mean", "path": ["sum"]}
     cache = {}
     assert primary_metric(rows, spec, 1, aggregate_cache=cache)["value"] == 8
     all_values = primary_metric(rows, {**spec, "path": []}, 1, allow_structured=True, aggregate_cache=cache)
@@ -66,7 +81,7 @@ def test_aggregate_reuse_preserves_paths_subsets_and_metadata(monkeypatch):
     assert primary_metric(rows[:1], spec, 1, aggregate_cache=cache)["value"] == 2
     rows[0]["sample_metadata"]["weight"] = 2
     assert primary_metric(rows, spec, 1, aggregate_cache=cache)["value"] == 10
-    assert primary_metric(rows, {**spec, "metric_params": {"scale": 3}}, 1, aggregate_cache=cache)["value"] == 15
+    assert primary_metric(rows, {**spec, "metric_restore": {"params": {"scale": 3}}}, 1, aggregate_cache=cache)["value"] == 15
     assert len(calls) == 4
 
 

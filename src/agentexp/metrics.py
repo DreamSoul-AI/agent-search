@@ -9,10 +9,10 @@ from types import MappingProxyType
 
 from inspect_ai.scorer import SampleScore, Score
 from inspect_ai.scorer._reducer.registry import create_reducers
-from inspect_ai._util.registry import registry_create
 
 from agentexp.config import load_entry
 from agentexp.storage import canonical
+from agentexp.benchmarks.inspect import decode
 
 
 def unavailable(reason, status="N/A", **kwargs):
@@ -63,26 +63,24 @@ def primary_metric(rows, spec, repetitions, *, allow_structured=False, aggregate
             reduced.append(SampleScore(sample_id=grouped[sid][0]["sample_id"],
                                        sample_metadata=grouped[sid][0].get("sample_metadata"),
                                        scorer=spec.get("scorer_log_name", spec.get("scorer")),
-                                       score=scores[0] if len(scores) == 1 else reducer(scores)))
+                                       score=reducer(scores)))
         except Exception as exc:
             return unavailable(f"Cannot reduce official scores: {exc}", sample_ids=[])
     complete_ids = [grouped[sid][0]["sample_id"] for sid in complete_ids]
     if not reduced:
         return unavailable("No fully scored sample", sample_ids=[])
     try:
-        import importlib
-        if spec.get("metric_module"):
-            importlib.import_module(spec["metric_module"])
         # Cache only within this report, before display-path selection. Include
         # all scorer inputs (including metadata), order and reduction semantics.
         key = json.dumps({"metric": spec["metric"], "module": spec.get("metric_module"),
+                          "restore": spec.get("metric_restore"),
                           "params": spec.get("metric_params", {}), "reducer": spec["reducer"],
                           "repetitions": repetitions, "input_key": spec.get("input_key"),
                           "scores": [s.model_dump(mode="json") for s in reduced]}, sort_keys=True) if aggregate_cache is not None else None
         if aggregate_cache is not None and key in aggregate_cache:
             result = copy.deepcopy(aggregate_cache[key])
         else:
-            metric = registry_create("metric", spec["metric"], **spec.get("metric_params", {}))
+            metric = decode(spec["metric_restore"])
             result = metric(reduced)
             if aggregate_cache is not None:
                 aggregate_cache[key] = copy.deepcopy(result)

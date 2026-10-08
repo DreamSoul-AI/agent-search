@@ -63,8 +63,10 @@ def versions():
     return {d.metadata["Name"].lower(): d.version for d in importlib.metadata.distributions(path=sorted(paths)) if d.metadata["Name"]}
 
 
-def generation_config(manifest, variant):
-    config = { "temperature": 0.0, "max_tokens": 2048, **variant.generation,
+def generation_config(manifest, variant, benchmark=None):
+    from agentexp.models.catalog import merge_generation
+    generation = merge_generation(variant.generation, benchmark.generation if benchmark else {})
+    config = { "temperature": 0.0, "max_tokens": 2048, **generation,
                               "cache": False, "max_retries": manifest.execution.request_retries,
                               "timeout": variant.model.request_timeout_seconds or manifest.execution.request_timeout_seconds,
                               "max_connections": manifest.execution.concurrency}
@@ -84,7 +86,7 @@ def prepare(manifest: Manifest):
         if variant.model.type == "llama_cpp":
             variant.model.server_path = local_server(variant.model.server_path)
     validate_entries(manifest)
-    plan = {"schema_version": 3, "manifest": manifest.model_dump(), "versions": versions(),
+    plan = {"schema_version": 4, "manifest": manifest.model_dump(), "versions": versions(),
             "framework_sha256": framework_hash(), "entries": {}, "benchmarks": {}, "variants": {}}
     datasets = {}
     for variant in manifest.variants:
@@ -102,12 +104,20 @@ def prepare(manifest: Manifest):
         for entry in (variant.agent, variant.tools.factory):
             plan["entries"][entry] = entry_fingerprint(entry)
         for benchmark in manifest.benchmarks:
-            task = build_benchmark(benchmark, variant)
+            generation = generation_config(manifest, variant, benchmark)
+            frozen = None
+            if benchmark.name in datasets and benchmark.factory in {
+                "agentexp.benchmarks.inspect:upstream_task", "agentexp.benchmarks.evalscope:upstream_task"
+            }:
+                # Upstream loaders may shuffle questions and choices. Freeze once
+                # and bind each Agent to that same selection and native protocol.
+                frozen = {"data": datasets[benchmark.name], "sha256": plan["benchmarks"][benchmark.name]["sha256"]}
+            task = build_benchmark(benchmark, variant, frozen_data=frozen)
             if "analyze_image" in {t["name"] for t in task.metadata["agentexp"]["tools"]} and "image" not in variant.model.modalities:
                 raise ConfigurationError(f"{variant.id}: analyze_image requires an image-capable experiment model")
             if benchmark.factory == "agentexp.benchmarks.inspect:upstream_task":
                 for key, value in task.config.model_dump(exclude_none=True).items():
-                    if info["generation"].get(key) != value:
+                    if generation.get(key) != value:
                         raise ConfigurationError(f"Task generation constraint conflicts with experiment: {key}={value!r}")
             apply_execution_limits(task, manifest.execution)
             samples = list(task.dataset)
@@ -129,12 +139,15 @@ def prepare(manifest: Manifest):
             dataset = {"name": benchmark.name, "samples": [s.model_dump(mode="json") for s in samples]}
             if task.metadata.get("agentexp_restore"):
                 dataset["task_restore"] = copy.deepcopy(task.metadata["agentexp_restore"])
+            if task.metadata.get("evalscope_resources"):
+                dataset["evalscope_resources"] = copy.deepcopy(task.metadata["evalscope_resources"])
             fingerprint = digest(dataset)
             if benchmark.name in datasets and digest(datasets[benchmark.name]) != fingerprint:
                 raise ConfigurationError("Variants must use exactly the same frozen dataset")
             datasets[benchmark.name] = dataset
             plan["benchmarks"][benchmark.name] = {"sample_ids": [s.id for s in samples], "sha256": fingerprint}
             spec = scorer_spec(task, benchmark.score)
+            spec["generation"] = generation
             spec["task_metadata"] = copy.deepcopy({k: v for k, v in task.metadata.items() if k != "agentexp"})
             spec["sandbox"] = str(task.sandbox) if task.sandbox else None
             info["benchmarks"][benchmark.name] = spec
@@ -181,7 +194,7 @@ def framework_hash():
 
 
 def check_snapshot(plan, run_dir=None):
-    if plan.get("schema_version") != 3:
+    if plan.get("schema_version") != 4:
         raise ConfigurationError("Unsupported experiment snapshot version; start a new experiment")
     if plan["framework_sha256"] != framework_hash() or plan["versions"] != versions():
         raise ConfigurationError("Framework or dependency versions changed; original run cannot be resumed")
@@ -241,15 +254,16 @@ def _execute(run_dir: Path, plan, index):
                     model_name = f"openai-api/agentexp/{variant.model.model_name}"
                     model_args = {"api_key_var": variant.model.api_key_env or "AGENTEXP_NO_AUTH", "responses_api": False,
                                   "stream": variant.model.stream}
-                model = get_model(model_name, base_url=base_url, **model_args,
-                                  config=GenerateConfig(**plan["variants"][variant.id]["generation"]))
                 for unit in units:
                     progress(f"Benchmark: {unit['benchmark']} / {variant.id}")
                     active_unit = unit
                     benchmark = next(b for b in manifest.benchmarks if b.name == unit["benchmark"])
+                    generation = plan["variants"][variant.id]["benchmarks"][benchmark.name]["generation"]
+                    model = get_model(model_name, base_url=base_url, **model_args,
+                                      config=GenerateConfig(**generation))
                     runtime = {"run_id": run_dir.name, "run_dir": str(run_dir), "variant": variant.id,
                                "benchmark": benchmark.name, "initial_snapshot": str(run_dir / "initial_state") if manifest.state_policy.initial_snapshot else None,
-                               "generation": plan["variants"][variant.id]["generation"],
+                               "generation": generation,
                                "model": model_name,
                                "model_modalities": variant.model.modalities,
                                "model_variant": variant.model.model_name,
@@ -284,8 +298,13 @@ def _execute(run_dir: Path, plan, index):
                             if recovering:
                                 logs = eval_retry(str(old_logs[-1]), **options)
                             else:
-                                logs = inspect_eval(task, model=model, sample_id=plan["benchmarks"][benchmark.name]["sample_ids"],
-                                                    epochs=Epochs(manifest.execution.repetitions, benchmark.score.reducer if benchmark.score else "mean"),
+                                # The verified frozen dataset already is the exact
+                                # selection. Passing IDs again treats native IDs
+                                # containing ':' or wildcards as Inspect filters.
+                                logs = inspect_eval(task, model=model,
+                                                    epochs=Epochs(manifest.execution.repetitions,
+                                                        task.epochs_reducer
+                                                        or plan["variants"][variant.id]["benchmarks"][benchmark.name]["reducer"]),
                                                     **options)
                         finally:
                             active_index.reset(token)

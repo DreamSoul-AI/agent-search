@@ -130,12 +130,12 @@ def read_unit(run_dir, plan, unit):
 def build_report(run_paths):
     from agentexp.runner import framework_hash, versions
     aggregate_cache = {}
-    report = {"schema_version": 3, "created_at": time.time(), "reporter": {"framework_sha256": framework_hash(), "versions": versions()},
+    report = {"schema_version": 4, "created_at": time.time(), "reporter": {"framework_sha256": framework_hash(), "versions": versions()},
               "runs": [], "tables": [], "comparisons": []}
     for run_dir in run_paths:
         run_dir = Path(run_dir).resolve()
         plan = read_json(run_dir / "manifest.lock.json")
-        if plan.get("schema_version") != 3:
+        if plan.get("schema_version") != 4:
             raise ConfigurationError("Unsupported experiment snapshot version; existing rendered reports remain readable")
         index = read_json(run_dir / "run.json")
         if any(r["run_id"] == run_dir.name for r in report["runs"]):
@@ -164,7 +164,7 @@ def build_report(run_paths):
                 summary["metrics"]["throughput"] = unavailable("Wall time missing for an interrupted segment")
             official_metrics = []
             for declaration in spec.get("all_metrics", []):
-                metric_spec = {**declaration, "reducer": spec["reducer"]}
+                metric_spec = declaration
                 official_metrics.append({"definition": declaration, "result": primary_metric(rows, metric_spec, plan["manifest"]["execution"]["repetitions"], allow_structured=True, aggregate_cache=aggregate_cache)})
             report["tables"].append({"run_id": run_dir.name, "variant": unit["variant"], "benchmark": unit["benchmark"],
                                      "dataset_sha256": plan["benchmarks"][unit["benchmark"]]["sha256"],
@@ -209,6 +209,8 @@ def condition_differences(a, av, b, bv, controlled, benchmark):
             differences.append(field)
     if a["variants"][av]["benchmarks"][benchmark] != b["variants"][bv]["benchmarks"][benchmark]:
         differences.append("benchmark_protocol")
+    if "generation" not in differences and a["variants"][av]["benchmarks"][benchmark]["generation"] != b["variants"][bv]["benchmarks"][benchmark]["generation"]:
+        differences.append("generation")
     if a["versions"] != b["versions"]:
         differences.append("dependencies")
     for field in ("model_sha256", "server_sha256", "generation"):

@@ -84,7 +84,7 @@ def test_server_speed_uses_weighted_timings_and_declares_scope(tmp_path):
 def minimal_report(root):
     manifest = {"name": "demo", "execution": {"repetitions": 1}, "variants": [{"id": "v", "agent": "test:agent",
         "model": {"type": "llama_cpp", "model_name": "local"}}], "benchmarks": [{"name": "b"}]}
-    spec = {"protocol": {"tools": [], "success_values": [1], "failure_values": [0]}}
+    spec = {"generation": {"max_tokens": 64}, "protocol": {"tools": [], "success_values": [1], "failure_values": [0]}}
     rows = [{"sample_id": name, "epoch": 1, "status": state, "score": score, "success": success,
              "events": [], "call_ids": [], "coverage": {}, "artifacts": []}
             for name, state, score, success in [("passed", "completed", {"value": 1}, True),
@@ -118,6 +118,7 @@ def test_full_questions_counts_evidence_and_input_immutability(tmp_path):
     for row in report["tables"][0]["rows"]:
         assert f"Complete task for {row['sample_id']}" in markdown
     assert "manifest.lock.json" in markdown and "report.json" in markdown
+    assert '请求生成参数（冻结后的有效配置）' in markdown and '"max_tokens":64' in markdown.replace(' ', '')
 
 
 def test_cached_details_survive_missing_native_log(tmp_path):

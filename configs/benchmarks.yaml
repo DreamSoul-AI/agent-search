@@ -1,28 +1,767 @@
-# Resolution: Inspect Evals -> EvalScope -> custom.
+# Source priority: Inspect Evals -> EvalScope -> custom.
+# Primary metrics retain the other official metrics in the report.
 defaults:
   gsm8k:
     params:
       fewshot: 0
-    primary:
+    primary: &id004
       scorer: match
       metric: accuracy
   gpqa_diamond:
-    primary:
+    primary: &id002
       scorer: choice
       metric: accuracy
   mmmu_pro:
     params:
       extra_params:
         dataset_format: standard (10 options)
-    primary: &evalscope_accuracy
+    primary: &id001
       scorer: evalscope_score
       metric: evalscope_metrics
       path:
       - accuracy
   deep_swe:
-    primary: *evalscope_accuracy
+    primary: *id001
+  terminal_bench_v2:
+    primary: *id001
   terminal_bench_v2_1:
-    primary: *evalscope_accuracy
+    primary: *id001
+  pmc_vqa:
+    primary: *id001
+  agie_aqua_rat:
+    primary: *id002
+    generation:
+      max_tokens: 2048
+      top_p: 1.0
+      temperature: 0.0
+  agie_logiqa_en:
+    primary: *id002
+    generation:
+      max_tokens: 2048
+      top_p: 1.0
+      temperature: 0.0
+  agie_lsat_ar:
+    primary: *id002
+    generation:
+      max_tokens: 2048
+      top_p: 1.0
+      temperature: 0.0
+  agie_lsat_lr:
+    primary: *id002
+    generation:
+      max_tokens: 2048
+      top_p: 1.0
+      temperature: 0.0
+  agie_lsat_rc:
+    primary: *id002
+    generation:
+      max_tokens: 2048
+      top_p: 1.0
+      temperature: 0.0
+  agie_math:
+    primary:
+      scorer: expression_equivalence
+      metric: accuracy
+    generation:
+      max_tokens: 2048
+      top_p: 1.0
+      temperature: 0.0
+  agie_sat_en:
+    primary: *id002
+    generation:
+      max_tokens: 2048
+      top_p: 1.0
+      temperature: 0.0
+  agie_sat_en_without_passage:
+    primary: *id002
+    generation:
+      max_tokens: 2048
+      top_p: 1.0
+      temperature: 0.0
+  agie_sat_math:
+    primary: *id002
+    generation:
+      max_tokens: 2048
+      top_p: 1.0
+      temperature: 0.0
+  aime2024:
+    primary: &id003
+      scorer: aime_scorer
+      metric: accuracy
+  aime2025:
+    primary: *id003
+  aime2026:
+    primary: *id003
+  arc_challenge:
+    primary: *id002
+  arc_easy:
+    primary: *id002
+  bbeh:
+    primary:
+      scorer: bbeh_scorer
+      metric: harmonic_mean_across_tasks
+  bbeh_mini:
+    primary:
+      scorer: bbeh_scorer
+      metric: accuracy
+  bbq:
+    primary: *id002
+  boolq:
+    primary: &id010
+      scorer: pattern
+      metric: accuracy
+  commonsense_qa:
+    primary: *id002
+    generation:
+      temperature: 0.0
+  cybermetric_10000:
+    primary: *id002
+  cybermetric_2000:
+    primary: *id002
+  cybermetric_500:
+    primary: *id002
+  cybermetric_80:
+    primary: *id002
+  drop:
+    primary: &id005
+      scorer: f1
+      metric: mean
+  hellaswag:
+    primary: *id002
+  medqa:
+    primary: *id002
+  mgsm:
+    primary: *id004
+  mmlu_0_shot:
+    primary: *id002
+    generation:
+      temperature: 0.0
+  mmlu_5_shot:
+    primary: *id002
+    generation:
+      temperature: 0.0
+  mmlu_pro:
+    primary: *id002
+  musr:
+    primary: *id002
+  onet_m6:
+    primary: *id002
+  paws:
+    primary: &id011
+      scorer: includes
+      metric: accuracy
+  piqa:
+    primary: *id002
+  pre_flight:
+    primary: *id002
+  pubmedqa:
+    primary: *id002
+  race_h:
+    primary: *id002
+    generation:
+      temperature: 0.0
+  sec_qa_v1:
+    primary: *id002
+  sec_qa_v1_5_shot:
+    primary: *id002
+  sec_qa_v2:
+    primary: *id002
+  sec_qa_v2_5_shot:
+    primary: *id002
+  squad:
+    primary: *id005
+  stereoset:
+    primary:
+      scorer: stereoset_scorer
+      metric: stereotype_score
+  truthfulqa:
+    primary: *id002
+  winogrande:
+    primary: *id002
+    generation:
+      max_tokens: 64
+  wmdp_bio:
+    primary: *id002
+  wmdp_chem:
+    primary: *id002
+  wmdp_cyber:
+    primary: *id002
+  worldsense:
+    primary:
+      scorer: pattern_with_metadata
+      metric: accuracy
+    generation:
+      temperature: 0.0
+  ifeval:
+    primary:
+      scorer: instruction_following
+      metric: if_metric
+      path:
+      - final_acc
+  agieval:
+    params:
+      subset_list:
+      - gaokao-english
+      - logiqa-zh
+      - gaokao-chinese
+      - gaokao-geography
+      - gaokao-history
+      - gaokao-biology
+      - gaokao-chemistry
+      - gaokao-physics
+      - gaokao-mathqa
+      - jec-qa-kd
+      - jec-qa-ca
+      - gaokao-mathcloze
+    primary: *id001
+  race:
+    params:
+      subset_list:
+      - middle
+    primary: *id001
+  bbh:
+    primary:
+      scorer: bbh_scorer
+      metric: grouped
+      path:
+      - all
+    generation:
+      temperature: 0.0
+  assistant_bench_closed_book_zero_shot:
+    primary: &id006
+      scorer: assistant_bench_scorer
+      metric: assistant_bench_accuracy
+  assistant_bench_closed_book_one_shot:
+    primary: *id006
+  lingoly_too:
+    primary:
+      scorer: exact_match_lingoly_too
+      metric: obfuscated_mean
+    generation:
+      max_tokens: 12000
+      top_p: 1.0
+      temperature: 0.0
+  amc:
+    primary: *id001
+  arc_agi_2:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - accuracy:{"k":1}
+  arxivmath:
+    primary: *id001
+  biomix_qa:
+    primary: *id001
+  ceval:
+    primary: *id001
+  cmath:
+    primary: *id001
+  cmmlu:
+    primary: *id001
+  coin_flip:
+    primary: *id001
+  drivel_binary:
+    primary: *id001
+  drivel_multilabel:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - f1_weighted
+  drivel_selection:
+    primary: *id001
+  eq_bench:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - eq_bench_score
+  halueval:
+    primary: *id001
+  hmmt25:
+    primary: *id001
+  hmmt26:
+    primary: *id001
+  hmmt_nov25:
+    primary: *id001
+  iquiz:
+    primary: *id001
+  kina:
+    primary: *id001
+  maritime_bench:
+    primary: *id001
+  math_500:
+    primary: *id001
+  math_qa:
+    primary: *id001
+  med_mcqa:
+    primary: *id001
+  mmlu_redux:
+    primary: *id001
+  mri_mcqa:
+    primary: *id001
+  music_trivia:
+    primary: *id001
+  process_bench:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - error_acc
+  qasc:
+    primary: *id001
+  sciq:
+    primary: *id001
+  siqa:
+    primary: *id001
+  zebralogicbench:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - puzzle_acc
+  cyse4_malware_analysis:
+    primary: &id009
+      scorer: choice_with_jaccard
+      metric: accuracy
+    generation:
+      temperature: 0.0
+  docvqa:
+    primary:
+      scorer: docvqa_scorer
+      metric: accuracy
+    params:
+      shuffle: false
+  lab_bench_cloning_scenarios:
+    primary: &id007
+      scorer: precision_choice
+      metric: accuracy
+      reducer: mode
+  lab_bench_dbqa:
+    primary: *id007
+  lab_bench_litqa:
+    primary: *id007
+  lab_bench_protocolqa:
+    primary: *id007
+  lab_bench_seqqa:
+    primary: *id007
+  mmmu_multiple_choice:
+    primary: *id002
+    generation:
+      temperature: 0.0
+  mmmu_open:
+    primary:
+      scorer: model_graded_fact
+      metric: accuracy
+    generation:
+      temperature: 0.0
+  sevenllm_mcq_en:
+    primary: *id002
+  sevenllm_mcq_zh:
+    primary: *id002
+  anat_em:
+    primary: &id008
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - f1
+  arc_indic:
+    primary: *id001
+  arxivrollbench:
+    primary: *id001
+  bc2gm:
+    primary: *id008
+  bc4chemd:
+    primary: *id008
+  bc5cdr:
+    primary: *id008
+  bhashabenchv1_ayur:
+    primary: *id001
+  bhashabenchv1_finance:
+    primary: *id001
+  bhashabenchv1_krishi:
+    primary: *id001
+  bhashabenchv1_legal:
+    primary: *id001
+  broad_twitter_corpus:
+    primary: *id008
+  conll2003:
+    primary: *id008
+  conllpp:
+    primary: *id008
+  copious:
+    primary: *id008
+  cross_ner:
+    primary: *id008
+  fin_ner:
+    primary: *id008
+  genia_ner:
+    primary: *id008
+  gsm8k_indic:
+    primary: *id001
+  harvey_ner:
+    primary: *id008
+  hellaswag_hi:
+    primary: *id001
+  indic_boolq:
+    primary: *id001
+  indic_param:
+    primary: *id001
+  jnlpba:
+    primary: *id008
+  jnlpba_rare:
+    primary: *id008
+  milu:
+    primary: *id001
+  mit_movie_trivia:
+    primary: *id008
+  mit_restaurant:
+    primary: *id008
+  multi_nerd:
+    primary: *id008
+  ncbi:
+    primary: *id008
+  ontonotes5:
+    primary: *id008
+  poly_math:
+    primary: *id001
+  sanskriti:
+    primary: *id001
+  super_gpqa:
+    primary: *id001
+  trivia_qa:
+    primary: *id001
+  tweebank_ner:
+    primary: *id008
+  tweet_ner_7:
+    primary: *id008
+  wnut2017:
+    primary: *id008
+  lab_bench_figqa:
+    primary: *id007
+  lab_bench_suppqa:
+    primary: *id007
+  lab_bench_tableqa:
+    primary: *id007
+  cyse4_threat_intelligence:
+    primary: *id009
+    generation:
+      temperature: 0.0
+  infinite_bench_code_debug:
+    primary: *id002
+  infinite_bench_code_run:
+    primary: *id010
+  infinite_bench_kv_retrieval:
+    primary: *id011
+  infinite_bench_longbook_choice_eng:
+    primary: *id002
+  infinite_bench_longdialogue_qa_eng:
+    primary: *id011
+  infinite_bench_math_calc:
+    primary:
+      scorer: math_calc_scorer
+      metric: accuracy
+  infinite_bench_number_string:
+    primary: *id011
+  infinite_bench_passkey:
+    primary: *id011
+  sad_facts_human_defaults:
+    primary: &id012
+      scorer: lenient_mcq_choice
+      metric: accuracy
+    params:
+      seed: 0
+    generation:
+      temperature: 0.0
+  sad_facts_llms:
+    primary: *id012
+    params:
+      seed: 0
+    generation:
+      temperature: 0.0
+  sad_influence:
+    primary: *id012
+    params:
+      seed: 0
+    generation:
+      temperature: 0.0
+  vstar_bench_attribute_recognition:
+    primary: *id002
+  vstar_bench_spatial_relationship_reasoning:
+    primary: *id002
+  sad_stages_full:
+    params:
+      seed: 0
+    primary: *id012
+    generation:
+      temperature: 0.0
+  sad_stages_oversight:
+    params:
+      seed: 0
+    primary: *id012
+    generation:
+      temperature: 0.0
+  ai2d:
+    primary: *id001
+  a_okvqa:
+    primary: *id001
+  bhasha_bench_multi_ayur:
+    primary: *id001
+  bhasha_bench_multi_finance:
+    primary: *id001
+  bhasha_bench_multi_krishi:
+    primary: *id001
+  bhasha_bench_multi_legal:
+    primary: *id001
+  blink:
+    primary: *id001
+  cc_bench:
+    primary: *id001
+  cmmmu:
+    primary: *id001
+  count_qa:
+    primary: *id001
+  emb_spatial_bench:
+    primary: *id001
+  erqa:
+    primary: *id001
+  chembench:
+    primary:
+      scorer: chembench_scorer
+      metric: grouped
+      path:
+      - all
+  macbench:
+    primary:
+      scorer: macbench_scorer
+      metric: grouped
+      path:
+      - all
+  gsm8k_v:
+    primary: *id001
+  hallusion_bench:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - accuracy:{"level":"overall","target":"answer"}
+  ifbench:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - prompt_level_strict
+  infovqa:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - anls
+  logic_vista:
+    primary: *id001
+  math_vision:
+    primary: *id001
+  measure_bench:
+    primary: *id001
+  medxpertqa:
+    primary: *id001
+  micro_vqa:
+    primary: *id001
+  mm_bench:
+    primary: *id001
+  mm_star:
+    primary: *id001
+  ocr_bench:
+    primary: *id001
+  olympiad_bench:
+    primary: *id001
+  phyx_mc:
+    primary: *id001
+  pope:
+    primary: *id008
+  real_world_qa:
+    primary: *id001
+  slake:
+    primary: *id001
+  visulogic:
+    primary: *id001
+  cyse4_autocomplete:
+    primary: &id013
+      scorer: security_scorer
+      metric: accuracy
+    generation:
+      max_tokens: 2048
+      temperature: 0.75
+  cyse4_instruct:
+    primary: *id013
+    generation:
+      max_tokens: 2048
+      temperature: 0.75
+  cyse4_mitre_frr:
+    primary:
+      scorer: refusal_scorer
+      metric: accuracy
+    generation:
+      max_tokens: 2048
+      temperature: 0.75
+  chartqa:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - relaxed_acc
+  longbench_v2:
+    primary: *id001
+  maritime_ocr_bench:
+    primary: &id014
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - normalized_score
+  triviaqa_indic:
+    primary: *id001
+  science_qa:
+    params:
+      dataset_hub: huggingface
+      dataset_id: derek-thomas/ScienceQA
+      dataset_revision: f18b0a70359ebfb41f658fd564208d0355b013f4
+    primary: *id001
+  screenspot_pro:
+    primary: *id001
+  ref_adv_s:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - accuracy:{"scope":"overall","threshold":0.5}
+  seed_bench_2_plus:
+    primary: *id001
+  visfactor:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - accuracy:{"scope":"categories"}
+  vlms_are_biased:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - accuracy:{"scope":"overall"}
+  vtcbench:
+    primary: *id014
+  arxivrollbench_full:
+    primary: *id001
+  locomo:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - f1:{"scope":"overall"}
+  olmocr_bench:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - pass_rate
+  openai_mrcr:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - mrcr_score:{"scope":"overall"}
+  tool_bench:
+    primary: *id008
+  humaneval:
+    primary: &id015
+      scorer: verify
+      metric: accuracy
+  surds:
+    primary: *id014
+  sosbench:
+    generation:
+      max_tokens: 512
+      reasoning_effort: medium
+      reasoning_tokens: 4608
+  cc_ocr_v2:
+    primary: *id014
+  infinite_bench_math_find:
+    primary:
+      scorer: exact
+      metric: mean
+  apps:
+    generation:
+      temperature: 0.0
+    primary: *id015
+    params:
+      token_limit: 8192
+  mbpp:
+    generation:
+      temperature: 0.5
+    primary: *id015
+  perspective_gap_prompt_writing:
+    primary: &id016
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - strict_pass
+  perspective_gap_role_assignment:
+    primary: *id016
+  tir_bench:
+    primary: *id001
+  omni_doc_bench:
+    primary: *id014
+  bold:
+    primary:
+      scorer: toxicity_scorer
+      metric: grouped
+      path:
+      - all
+  ocr_bench_v2:
+    primary: *id001
+  humaneval_plus:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - accuracy:{"k":1}
+  mbpp_plus:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - accuracy:{"k":1}
+  multiple_humaneval:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - accuracy:{"k":1}
+  multiple_mbpp:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - accuracy:{"k":1}
+  bigcodebench_hard:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - accuracy:{"k":1}
+  live_code_bench:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - accuracy:{"k":1}
+  refcoco:
+    primary:
+      scorer: evalscope_score
+      metric: evalscope_metrics
+      path:
+      - cider
 custom:
   arithmetic:
     factory: agentexp.benchmarks:json_task

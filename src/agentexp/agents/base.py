@@ -37,12 +37,13 @@ class AgentAdapter(Protocol):
 
 class BoundModel:
     """The adapter can choose messages and tool_choice, not experiment conditions."""
-    def __init__(self, model, generation, tools, sample_id=None):
+    def __init__(self, model, generation, tools, sample_id=None, *, local_images=False):
         self._model = model
         self._generation = generation
         self._tools = tools
         self.name = str(model)
         self.sample_id = sample_id
+        self._local_images = local_images
 
     async def generate(self, input, *, tool_choice="auto", tools=None):
         from inspect_ai.util import LimitExceededError, sample_limits
@@ -58,6 +59,9 @@ class BoundModel:
             if original is None or definition.parameters != original.parameters or definition.description != original.description:
                 raise ConfigurationError("Agent may select a subset of configured tools, not replace their definitions")
         async with activity(f"Sample {self.sample_id}: model generation"):
+            if self._local_images:
+                from agentexp.agents.media import llama_images
+                input = llama_images(input)
             output = await self._model.generate(input, tools=selected, tool_choice=tool_choice,
                                                config=GenerateConfig(**self._generation), cache=False)
         if output.usage:
@@ -73,7 +77,8 @@ class AgentContext:
         self.tools = tuple(tools)
         self.workspace = workspace
         self.environment = copy.deepcopy(state.metadata.get("agentexp_environment", {}))
-        self.model = BoundModel(get_model(), runtime["generation"], tools, state.sample_id)
+        self.model = BoundModel(get_model(), runtime["generation"], tools, state.sample_id,
+                                local_images=runtime["execution_target"] == "local")
         if self.model.name != runtime["model"]:
             state.metadata["agentexp_configuration_error"] = "Task overrode the controlled model"
             raise ConfigurationError("Task overrode the controlled model")

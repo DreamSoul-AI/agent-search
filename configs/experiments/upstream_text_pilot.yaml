@@ -1,0 +1,268 @@
+# One real sample per task verifies execution and official scoring, not benchmark performance.
+name: upstream-text-pilot
+matrix:
+  agents:
+  - react
+  models:
+  - Qwen3.5-9B-eval
+  benchmarks:
+  - agie_aqua_rat
+  - agie_logiqa_en
+  - agie_lsat_ar
+  - agie_lsat_lr
+  - agie_lsat_rc
+  - agie_sat_en
+  - agie_sat_en_without_passage
+  - agie_sat_math
+  - aime2024
+  - aime2025
+  - aime2026
+  - amc
+  - arc_agi_2
+  - arc_challenge
+  - arc_easy
+  - arxivmath
+  - assistant_bench_closed_book_one_shot
+  - assistant_bench_closed_book_zero_shot
+  - bbeh
+  - bbeh_mini
+  - bbh
+  - bbq
+  - biomix_qa
+  - boolq
+  - ceval
+  - cmath
+  - cmmlu
+  - coin_flip
+  - commonsense_qa
+  - cybermetric_10000
+  - cybermetric_2000
+  - cybermetric_500
+  - cybermetric_80
+  - drivel_binary
+  - drivel_multilabel
+  - drivel_selection
+  - drop
+  - eq_bench
+  - gpqa_diamond
+  - gsm8k
+  - halueval
+  - hellaswag
+  - hmmt25
+  - hmmt26
+  - hmmt_nov25
+  - iquiz
+  - kina
+  - maritime_bench
+  - math_500
+  - math_qa
+  - med_mcqa
+  - medqa
+  - mgsm
+  - mmlu_0_shot
+  - mmlu_5_shot
+  - mmlu_pro
+  - mmlu_redux
+  - mri_mcqa
+  - music_trivia
+  - musr
+  - onet_m6
+  - paws
+  - piqa
+  - pre_flight
+  - process_bench
+  - pubmedqa
+  - qasc
+  - race_h
+  - sciq
+  - sec_qa_v1
+  - sec_qa_v1_5_shot
+  - sec_qa_v2
+  - sec_qa_v2_5_shot
+  - siqa
+  - squad
+  - stereoset
+  - truthfulqa
+  - wmdp_bio
+  - wmdp_chem
+  - wmdp_cyber
+  - worldsense
+  - zebralogicbench
+generation:
+  temperature: 0
+  top_p: 1
+  max_tokens: 2048
+  extra_body:
+    chat_template_kwargs:
+      enable_thinking: false
+benchmark_overrides:
+  agie_aqua_rat:
+    limit: 1
+  agie_logiqa_en:
+    limit: 1
+  agie_lsat_ar:
+    limit: 1
+  agie_lsat_lr:
+    limit: 1
+  agie_lsat_rc:
+    limit: 1
+  agie_sat_en:
+    limit: 1
+  agie_sat_en_without_passage:
+    limit: 1
+  agie_sat_math:
+    limit: 1
+  aime2024:
+    limit: 1
+  aime2025:
+    limit: 1
+  aime2026:
+    limit: 1
+  amc:
+    limit: 1
+  arc_agi_2:
+    limit: 1
+  arc_challenge:
+    limit: 1
+  arc_easy:
+    limit: 1
+  arxivmath:
+    limit: 1
+  assistant_bench_closed_book_one_shot:
+    limit: 1
+  assistant_bench_closed_book_zero_shot:
+    limit: 1
+  bbeh:
+    limit: 1
+  bbeh_mini:
+    limit: 1
+  bbh:
+    limit: 1
+  bbq:
+    limit: 1
+  biomix_qa:
+    limit: 1
+  boolq:
+    limit: 1
+  ceval:
+    limit: 1
+  cmath:
+    limit: 1
+  cmmlu:
+    limit: 1
+  coin_flip:
+    limit: 1
+  commonsense_qa:
+    limit: 1
+  cybermetric_10000:
+    limit: 1
+  cybermetric_2000:
+    limit: 1
+  cybermetric_500:
+    limit: 1
+  cybermetric_80:
+    limit: 1
+  drivel_binary:
+    limit: 1
+  drivel_multilabel:
+    limit: 1
+  drivel_selection:
+    limit: 1
+  drop:
+    limit: 1
+  eq_bench:
+    limit: 1
+  gpqa_diamond:
+    limit: 1
+  gsm8k:
+    limit: 1
+  halueval:
+    limit: 1
+  hellaswag:
+    limit: 1
+  hmmt25:
+    limit: 1
+  hmmt26:
+    limit: 1
+  hmmt_nov25:
+    limit: 1
+  iquiz:
+    limit: 1
+  kina:
+    limit: 1
+  maritime_bench:
+    limit: 1
+  math_500:
+    limit: 1
+  math_qa:
+    limit: 1
+  med_mcqa:
+    limit: 1
+  medqa:
+    limit: 1
+  mgsm:
+    limit: 1
+  mmlu_0_shot:
+    limit: 1
+  mmlu_5_shot:
+    limit: 1
+  mmlu_pro:
+    limit: 1
+  mmlu_redux:
+    limit: 1
+  mri_mcqa:
+    limit: 1
+  music_trivia:
+    limit: 1
+  musr:
+    limit: 1
+  onet_m6:
+    limit: 1
+  paws:
+    limit: 1
+  piqa:
+    limit: 1
+  pre_flight:
+    limit: 1
+  process_bench:
+    limit: 1
+  pubmedqa:
+    limit: 1
+  qasc:
+    limit: 1
+  race_h:
+    limit: 1
+  sciq:
+    limit: 1
+  sec_qa_v1:
+    limit: 1
+  sec_qa_v1_5_shot:
+    limit: 1
+  sec_qa_v2:
+    limit: 1
+  sec_qa_v2_5_shot:
+    limit: 1
+  siqa:
+    limit: 1
+  squad:
+    limit: 1
+  stereoset:
+    limit: 1
+  truthfulqa:
+    limit: 1
+  wmdp_bio:
+    limit: 1
+  wmdp_chem:
+    limit: 1
+  wmdp_cyber:
+    limit: 1
+  worldsense:
+    limit: 1
+  zebralogicbench:
+    limit: 1
+execution:
+  concurrency: 1
+  repetitions: 1
+  request_timeout_seconds: 180
+output:
+  root: ../../eval_results

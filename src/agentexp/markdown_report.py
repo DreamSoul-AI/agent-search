@@ -485,7 +485,7 @@ def configuration(run, tables, destination):
         lines += [f"**Agent 与模型：{cell(variant['id'])}**", ""]
         lines += table(["项目", "配置"], [("Agent 范式 / 入口", variant.get("agent")),
             ("Agent 参数", variant.get("agent_params")), ("适配器版本指纹", snapshot.get("adapter_fingerprints")),
-            ("模型与推理框架配置", variant.get("model")), ("请求生成参数（冻结后的有效配置）", snapshot.get("generation", variant.get("generation"))),
+            ("模型与推理框架配置", variant.get("model")), ("生成参数基础配置（各基准有效配置见下）", snapshot.get("generation", variant.get("generation"))),
             ("模型权重 / 推理服务指纹", {k: snapshot.get(k) for k in ("model_sha256", "server_sha256")}),
             ("工具工厂与配置", variant.get("tools"))])
         for unit in tables:
@@ -496,6 +496,7 @@ def configuration(run, tables, destination):
             lines += [f"**Benchmark：{cell(unit['benchmark'])}**", ""]
             bench = next((b for b in manifest.get("benchmarks", []) if b["name"] == unit["benchmark"]), {})
             lines += table(["项目", "配置"], [("数据来源、版本与选题", bench),
+                ("请求生成参数（冻结后的有效配置）", spec["generation"]),
                 ("本次题数 / 每题轮数", f"{len(plan['benchmarks'][unit['benchmark']]['sample_ids'])} / {manifest['execution']['repetitions']}"),
                 ("原始 Benchmark 全量题数", "未独立记录；上述数量是本次冻结题目数量"),
                 ("数据指纹", unit.get("dataset_sha256")), ("评分器 / 主指标 / 归约", {k: spec.get(k) for k in ("scorer", "metric", "reducer", "unit", "task_version")}),
@@ -636,8 +637,8 @@ def render_markdown(report, destination):
         lines += table(["指标", "值 / 已知量 / 覆盖 / 原因", "单位"], [(labels.get(k, k), metric_display(v), v.get("unit", "见指标定义")) for k, v in unit["metrics"].items()])
         if unit.get("official_metrics"):
             lines += ["**全部官方指标**", ""]
-            lines += table(["评分器实例", "指标", "评分分量", "结果"], [(m["definition"].get("scorer_log_name", m["definition"]["scorer"]), m["definition"]["metric"],
-                m["definition"].get("input_key"), m["result"].get("raw_value", m["result"])) for m in unit["official_metrics"]])
+            lines += table(["评分器实例", "指标", "重复轮次汇总", "评分分量", "结果"], [(m["definition"].get("scorer_log_name", m["definition"]["scorer"]), m["definition"]["metric"],
+                m["definition"].get("reducer", "mean"), m["definition"].get("input_key"), m["result"].get("raw_value", m["result"])) for m in unit["official_metrics"]])
         lines += ["以上统计沿用 JSON；不完整指标同时展示已有数量，不把缺失补成零。Token、费用包含日志中已记录的所有尝试；下方逐题数据仅对应选中尝试。", ""]
         lines += model_table(unit.get("calls", []), unit.get("attempts", rows))
         all_tools = [r for d in details.values() for r in d["tools"]]

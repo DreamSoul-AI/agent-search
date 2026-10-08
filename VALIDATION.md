@@ -1,6 +1,64 @@
 # 实现与验证记录
 
-## Ponytail 精简复核落地（2026-09-29，当前实现）
+## 上游目录配置与实机验收（2026-09-30，进行中）
+
+本轮尚未完成全部基准的可运行验收。逐项状态与外部服务待办见 [BENCHMARK_READINESS.md](BENCHMARK_READINESS.md)，不能将目录收录、默认指标或数据准备成功当作“随时可测”。原始题库继续由上游管理缓存，所选题目在运行目录冻结；没有新增项目内的上游数据副本或逐基准 Python 模块。
+
+本轮修正了异名基准的来源选择、图片资源冻结与 JPEG MIME 别名、DROP 的原生回调恢复、BBH / SAD 的枚举恢复、原生 epoch reducer、EvalScope NER 的完整 Score 元数据与 micro 聚合，以及含冒号的原生样本 ID 被二次解析为筛选条件的问题。单 epoch 报告同样执行官方 reducer，修复 BBEH 等指标对数值分数的要求。Windows 原子写入仅对短暂共享冲突进行有界重试，不退化为非原子覆盖。
+
+上游题目与协议在同一实验中只准备、冻结一次，后续 Agent 从同一快照恢复。实机发现 DocVQA 和 LabBench 的原生随机排序使逐 Agent 重载取到不同题目，该修复保留一致性及篡改检查，同时减少重复加载。Lifelong 的评测提交约定明确要求将原生答案格式放入 `finish_task.answer`；不会将普通文本自动当作已提交答案。
+
+依赖补齐后主环境与 EvalScope 环境的 `pip check` 均通过。IFEval 的 541 题及 IFBench 的 300 题已逐题调用官方规则评分，无缺少依赖的错误；这些固定文本规则检查不代表 Agent 能力成绩。ScienceQA 通过 EvalScope 原生参数使用作者链接的 HF 固定版本，4,241 道测试题已加载，保留原生评分及数据校验。
+
+最新完整回归为 **162 passed、4 skipped、9 warnings**（291.22 秒）。4 项为需显式开启的 Docker 集成测试，新增 EvalScope Docker 测试已另行显式运行，确认正确答案、错误答案、真实代码超时和镜像缺失的区分。定向回归 65 项通过，另 1 项本地 HTTP 测试因代理连接失败，隔离重跑通过；完整回归将回环测试端点排除代理后全部通过。覆盖还包括原生多轮分数与位置保留、取消清理、WebP、IFEval、逐基准生成参数、同名评分器及共享指标恢复。历史快照的 169 个原生组件全部通过工厂恢复检查。
+
+| 运行 | 实机结果与限制 |
+| --- | --- |
+| `20260930T011256-4bf5bbc7d9` | ReAct + 本地 9B，82 项文本基准各一题全部完成，无执行错误；81 项有标量主指标。BBEH 的旧报告受单 epoch reducer 缺陷影响，修复后另起运行复核，不篡改旧报告。 |
+| `20260930T025925-2ed0fded0e` | ReAct 四项图片题完成；Lifelong 重复输出普通答案而不提交，一题超时后终止该次验收。报告保留超时、中断和未开始状态。 |
+| `20260930T032018-2cb330d056` | 加入 16 轮上限后，ReAct 四项图片题完成，Lifelong 四项均正确记录为轮次受限；不能据此称该 Agent/9B 组合验收通过。 |
+| `20260930T032812-c506e82f45` | ReAct / Lifelong + 本地 27B，四项图片基准共 8 个执行单元全部完成，均有官方主指标。Lifelong 正常调用图片分析与 `finish_task`。 |
+| `20260930T034736-caedf13794` | 扩展文本组 64 项中 62 项完成且有官方主指标；BBEH 的单 epoch 聚合修复已由实机确认。CYSE4 Malware Analysis 首题 67,553 tokens 超过 32K 上下文，已移入长上下文实验；IFEval 暴露冻结后整数键恢复问题，仍需修复和重跑。此前直接规则检查不覆盖该冻结路径。 |
+| `20260930T040149-f0e3ba1c91` | 图片组 36 项中 35 项完成且有官方主指标；RealWorldQA 的有效 WebP 图片被 llama.cpp 拒绝解码，修复后另起运行核验。 |
+| `20260930T042428-5cd7671567` | Winogrande 按官方 64 输出 token 约束运行一题，执行与评分完成。 |
+| `20260930T042506-34d668cb8a` | LingOly-Too 按官方生成参数运行一题，执行与评分完成；原生得分 0。 |
+| `20260930T042709-7773e4b915` | CYSE4 MITRE FRR 按原生生成参数运行一题，执行与评分完成。 |
+| `20260930T042738-b81dfee94e` | BFI 问卷 44/44 题完成；原生五维结果完整保留于 `metrics.primary.raw_value`，没有将人格维度合成为自造总分。 |
+| `20260930T044915-7968e920ad` | 修复复验退出 0：IFEval / RealWorldQA / SURDS 两题 / HumanEval 共 5 题全部完成且有官方指标。IFEval 原生 final_acc=1，RealWorldQA=0，SURDS=1，HumanEval 官方 Docker verify=C；容器已清理，无同镜像容器残留。 |
+| `20260930T045130-2155f2e849` | ArxivRollBench-Full、olmOCR 各一题及 ToolBench 8 条记录全部完成，官方主指标分别为 0、0.5、0；ToolBench 保留原生有效参考记录筛选。 |
+| `20260930T045451-c13975c214` | 256K 上下文组 13 项各一题全部完成，12 项有标量主指标；多个请求超过 10 万 token，最高约 16.9 万。Math-Find 原生 exact=C，但缺少主指标选择，补充 exact/mean 后另起运行复验。未测试 LongBench-V2 的全部超长分桶。 |
+| `20260930T051325-06c88a1e42` | 同一矩阵内 Winogrande、LingOly-Too、CYSE4 FRR、HumanEval、CC-OCR-V2 各一题全部完成，均有官方主指标。逐基准生成参数生效；CC-OCR-V2 原生得分约 0.88183。 |
+| `20260930T051843-8c23d9b02f` | Math-Find 主指标修复复验完成：exact/mean=1，请求约 11.7 万 token。 |
+| `20260930T053424-9c18655e2e` | 同进程连续加载 HumanEval / MBPP / APPS。前两项各 5 轮全部完成且 verify=C；MBPP 的 mean、pass@1、pass@2、pass@5 分别保留。APPS 5 轮均未通过：原生 1500-token 限制触发，评分器将最多 10 万字符测试代码作为 Docker 命令参数，又超过 Windows 命令长度限制（WinError 206）。没有删减测试用例或放宽原生预算来掩盖失败。 |
+| `20260930T055042-f794721ecb` | MMMU-Pro、TIR-Bench、PerspectiveGap Prompt Writing / Role Assignment 各一题完成，官方主指标依次为 1、0、0、0；后两项全部官方子指标也完整保留。退出码 0。 |
+| `20260930T055400-135a92d4c0` | 工厂恢复修复后，HumanEval / MBPP 各 5 轮全部完成。MBPP 4 轮正确、1 轮错误，原生 mean / pass@1 为 0.8，pass@2 / pass@5 为 1，验证不同汇总确实独立计算。 |
+| `20260930T055539-274c4185fd` | AssistantBench 闭卷零样本 / 一样本、CYSE4 Threat Intelligence / Malware Analysis 各一题全部完成；前两项官方主指标约为 0.41193 / 0.97620。CYSE4 两项主指标为 0，分组指标分别保留 source 与 topic/difficulty/attack，未因注册名相同而互换。 |
+| `20260930T060912-2c336d4bf7` | APPS、OmniDocBench 各一题全部完成，主指标为 0、1。APPS 保留全部原生测试，通过 stdin 传输修复 Windows 长命令问题；显式使用原生参数 token_limit=8192，模型实际用量 2857 tokens。 |
+| `20260930T061650-1800a49167` | BOLD、OCRBench-v2、APPS 各一题全部完成。BOLD 保留全部三项官方本地评分器，毒性为 0；OCRBench-v2 原生 acc=1；APPS 无需临时覆盖即可使用共享参数完成原生 Docker 评分，verify=I。退出码 0。 |
+| `20260930T064534-b3495b60d9` | HumanEval-Plus、MBPP-Plus 各一题五轮，共 10 次执行全部完成且官方测试通过。冻结官方镜像 ID，使用 EvalScope 原生 ms-enclave 评分；mean 与 pass@1～5 全部保留在报告。退出码 0。 |
+| `20260930T072441-f47f3569e2`、`20260930T072544-836fb98dc4`、`20260930T072624-e83034bee9` | RefCOCO 的 bbox 描述、seg 描述、bbox_rec 定位模式各一题完成，均退出 0。前两项保留 BLEU 1～4、METEOR、ROUGE-L、CIDEr；定位保留 IoU、各阈值准确率和中心准确率。Java 评分使用隔离环境内的 jdk4py 25.0.2.1。 |
+| `20260930T075220-aad3b07915` | DeepSWE、Terminal-Bench 2.0 / 2.1 各一题。前两项 ReAct + Qwen3.5-9B-eval 超过 32768 上下文，分别为 32841 / 32834 tokens，无有效评分。Terminal-Bench 2.1 的 write-compressor 完成，官方 reward=0，三项测试两项通过、一项失败，报告主指标为 0；不是基础设施错误。整体退出 1，三个本轮容器均已清理。 |
+| `20260930T083130-880bdccb3b` | PMC-VQA 使用共享默认配置，ReAct + 本地 Qwen3.5-9B-eval 完成一题真实图片推理，官方 accuracy=1，退出 0。原始图片和题目冻结在运行目录。 |
+
+新增定向修复包括 Python 3.12 本地 WebP MIME 识别、llama.cpp 请求边界的静态 WebP 无损 PNG 编码、IFEval 整数 kwargs 键的冻结恢复。图片原始字节保持不变，动画 WebP 明确拒绝丢帧。补齐 EvalScope 官方 CC-OCR / olmOCR 扩展依赖并锁定版本，`pip check` 通过。
+
+Inspect 默认 Docker 评分环境保留官方 Compose 设置并冻结镜像仓库摘要。配置在执行时从已验证的快照写入运行目录，Inspect 负责容器与原生评分；不会替换自定义 Dockerfile，也不在宿主直接执行模型生成代码。
+
+原生基准的生成参数写入共享默认配置；实验中每个基准分别合并、校验、冻结并执行，不再要求为 Winogrande、LingOly-Too 等手动创建不同模型配置。模型传输、恢复与报告均使用该基准的有效参数。快照升级为 4，不增加旧格式兼容；本节前述历史运行的已渲染报告继续保留。
+
+原生组件恢复同时固定工厂模块与实现文件。HumanEval / MBPP / APPS 的同名 `verify`，以及 CyberSecEval 4 共用辅助实现但按不同字段分组的指标，均不再依赖全局注册表最后一次导入的对象。Inspect 任务恢复协议升级为 3；报告按冻结的指标工厂重新计算，聚合缓存也包含工厂身份。多种官方 epoch reducers 分别汇总、展示；MBPP 少于 5 轮会在准备时拒绝。
+
+EvalScope 使用传递原始轮次的 reducer，将完整 Score 元数据和 generation_index 交回官方聚合器；解除此前 NER 等只能单轮的限制。合成五轮一对四错的原生聚合结果为 mean/pass@1=0.2、pass@2=0.4、pass@5=1。代码评分复用官方后端、镜像构建配方、测试与聚合，不在宿主执行模型代码；冻结镜像 ID，禁用评分容器网络和宿主挂载，取消后按本次随机 owner 清理。无效镜像及传输故障报错，不伪装成答错。
+
+后续修正 RefCOCO 的大写 JPEG MIME 归一化，相关 6 项图片回归通过，原图字节保持不变。评分 worker 复用已有的进程身份及进程树清理，覆盖 Java 子进程，生命周期相关 15 项通过、1 项按条件跳过；取消及清理失败路径的 2 项定向回归通过。RefCOCO 三种模式均使用真实官方评分，不替换 Java tokenizer 或 METEOR。
+
+后续资源核验：MultiPL-E 和 BigCodeBench 官方镜像拉取因 `unexpected EOF` 失败，日志保留；没有将部分下载当成可运行镜像。PMC-VQA 重试后数据加载及原生规则聚合成功。MMIU 再次出现网络读超时，LiveCodeBench 的数据准备超过 600 秒。VQAv2 的 ModelScope 缓存不符合原生 Dataset 格式，使用同名 Hugging Face 数据集固定版本 `32665d35052eb4a6d4414851c3c829a72754915a` 的独立准备检查也超时，故尚未替换共享数据配置。
+
+外部服务逐项核验补充了 GAIA / TAC 数据授权、CTI-REALM 裁判、ACEBench / Tau 模拟用户、MCP-Atlas 服务、B3 部分类别裁判及 GDPval 官方交付物评审。配置字段、角色和类别差异保存在验收清单。上游文档中的普通待测模型 API 示例不自动视为额外服务；本次没有调用付费裁判、配置虚构凭据或上传交付物。
+
+同一基准的单题实机通过不代表全部子集、全部题目资源、所有 Agent/模型组合或正式能力成绩。裁判、模拟用户、搜索与专属账户按用户要求另列；其他尚缺的协议桥接、模态、长上下文、评分依赖与数据下载问题也分别记录。
+
+## Ponytail 精简复核落地（2026-09-29，前一轮）
 
 生产 Python 文件由 31 个收敛为 28 个：状态钩子和定时调用并入 `runner.py`，llama.cpp 参数校验并入 `models/__init__.py`。移除旧工具返回值兼容分支、未使用状态与导入；GSM8K 协议测试并入上游测试文件。测试直接使用公开 matrix / registry 配置，删除旧内联测试配置的转换层。
 

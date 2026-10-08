@@ -127,7 +127,9 @@ class LifelongAdapter:
             system_prompt=build_system_prompt(context.environment.get("working_directory", context.workspace)) + "\n\nEvaluation contract: use the supplied benchmark tools for task files and commands. "
                           "The host workspace is private Agent state, not the task repository. "
                           "speak_to_user reports progress only; request_human is the only way to ask for assistance. "
-                          "Call finish_task with your final answer when work is complete. " +
+                          "Call finish_task with your final answer when work is complete. "
+                          "Benchmark answer-format instructions apply to the answer argument of finish_task. "
+                          "Plain assistant text does not submit an answer or end this evaluation. " +
                           ("For supplied input_images files, use analyze_image with execution_target="
                            + str(context._runtime.get("execution_target")) + ". The tool uses the experiment model; omit model_hint. " if "analyze_image" in definitions else "") +
                           context.environment.get("submission_instructions", "For coding tasks, commit your changes before finish_task."),

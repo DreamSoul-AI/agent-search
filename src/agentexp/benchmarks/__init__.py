@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import copy
-import base64
-import mimetypes
 from pathlib import Path
 
 from inspect_ai import Task, task
@@ -15,6 +13,27 @@ from inspect_ai.scorer._scorer import scorer_metrics, unique_scorer_name
 from agentexp.config import ConfigurationError, load_entry
 from agentexp.agents.base import agent_solver, attach_cleanup, tool_spec
 from agentexp.storage import digest, read_json
+
+
+# Same benchmark under a different upstream name. These are source-selection
+# exclusions, not input aliases: users select the canonical Inspect task(s).
+# Do not merge distinct editions (e.g. MMMU-Pro, SWE-bench Pro, or Tau3).
+EVALSCOPE_DUPLICATES = {
+    "aime24": ("aime2024",), "aime25": ("aime2025",), "aime26": ("aime2026",),
+    "arc": ("arc_easy", "arc_challenge"),
+    "browsecomp": ("browse_comp",), "health_bench": ("healthbench",),
+    "math_vista": ("mathvista",), "mmlu": ("mmlu_0_shot", "mmlu_5_shot"),
+    "mmmlu": ("mmlu_0_shot", "mmlu_5_shot"),
+    "bfcl_v3": ("bfcl",), "bfcl_v4": ("bfcl", "bfcl_prereqs"),
+    "vstar_bench": ("vstar_bench_attribute_recognition", "vstar_bench_spatial_relationship_reasoning"),
+    "mmmu": ("mmmu_multiple_choice", "mmmu_open"),
+    "simple_qa": ("simpleqa",), "truthful_qa": ("truthfulqa",),
+    "competition_math": ("math",), "logi_qa": ("agie_logiqa_en",),
+    "swe_bench_verified": ("swe_bench",),
+    "swe_bench_verified_agentic": ("swe_bench",),
+    "swe_bench_verified_mini_agentic": ("swe_bench_verified_mini",),
+    "tau2_bench": ("tau2_airline", "tau2_banking", "tau2_retail", "tau2_telecom"),
+}
 
 
 def benchmark_sources(registry: dict):
@@ -29,10 +48,12 @@ def benchmark_sources(registry: dict):
     runtime = registry.get("runtime", {})
     if set(runtime) - {"evalscope_python_path", "pier_python_path"}:
         raise ConfigurationError("Benchmark runtime accepts evalscope_python_path and pier_python_path")
-    yield "inspect_evals", installed_version(), inspect_catalog()
+    inspect_entries = inspect_catalog()
+    yield "inspect_evals", installed_version(), inspect_entries
     catalog = evalscope_catalog(runtime.get("evalscope_python_path", default_python()))
-    yield "evalscope", catalog["version"], catalog["benchmarks"]
-    yield "custom", "-", registry.get("custom", {})
+    excluded = {name for name, tasks in EVALSCOPE_DUPLICATES.items() if all(t in inspect_entries for t in tasks)}
+    yield "evalscope", catalog["version"], [n for n in catalog["benchmarks"] if n not in excluded]
+    yield "custom", "-", {n: v for n, v in registry.get("custom", {}).items() if n not in excluded}
 
 
 def resolve_benchmark(name: str, registry: dict | None = None) -> dict:
@@ -63,10 +84,14 @@ def resolve_benchmark(name: str, registry: dict | None = None) -> dict:
                     pier_python_path=runtime.get("pier_python_path", default_python(".pier-venv")))
         break
     else:
+        if name in EVALSCOPE_DUPLICATES:
+            raise ConfigurationError(f"{name} is supplied by Inspect Evals; select: {', '.join(EVALSCOPE_DUPLICATES[name])}")
         raise ConfigurationError(f"Benchmark {name!r} is absent from Inspect Evals, EvalScope and custom definitions")
     defaults = copy.deepcopy(registry.get("defaults", {}).get(name, {}))
-    if not isinstance(defaults, dict) or set(defaults) - {"params", "limit", "primary"}:
-        raise ConfigurationError("Benchmark defaults accept params, limit, primary")
+    if not isinstance(defaults, dict) or set(defaults) - {"params", "limit", "primary", "generation"}:
+        raise ConfigurationError("Benchmark defaults accept params, limit, primary, generation")
+    if not isinstance(defaults.get("generation", {}), dict):
+        raise ConfigurationError("Benchmark default generation must be a mapping")
     result["name"] = name
     options = defaults.pop("params", {})
     if not isinstance(options, dict):
@@ -80,10 +105,10 @@ def resolve_benchmark(name: str, registry: dict | None = None) -> dict:
 
 
 def read_frozen_dataset(frozen_data):
-    dataset = read_json(frozen_data["path"])
+    dataset = frozen_data["data"] if "data" in frozen_data else read_json(frozen_data["path"])
     if digest(dataset) != frozen_data["sha256"]:
         raise ConfigurationError("Frozen dataset has changed")
-    return dataset
+    return copy.deepcopy(dataset) if "data" in frozen_data else dataset
 
 
 def use_frozen_dataset(task: Task, frozen_data: dict | None):
@@ -128,19 +153,11 @@ def json_task(params: dict, agent: str, agent_params: dict, tools: dict, frozen_
         dataset = MemoryDataset([Sample.model_validate(s) for s in frozen["samples"]], name=frozen["name"])
     else:
         dataset = json_dataset(params["path"])
-        # Embed local images before freezing the dataset. A later file edit must
-        # not change a resumed VLM experiment's input.
+        from agentexp.agents.media import freeze_images
         for sample in dataset:
-            if isinstance(sample.input, list):
-                for message in sample.input:
-                    if isinstance(message.content, list):
-                        for content in message.content:
-                            if content.type == "image" and not content.image.startswith(("data:", "http://", "https://")):
-                                image = (Path(params["path"]).parent / content.image).resolve()
-                                mime = mimetypes.guess_type(image.name)[0]
-                                if not mime or not mime.startswith("image/"):
-                                    raise ConfigurationError(f"Unknown image format: {image}")
-                                content.image = f"data:{mime};base64," + base64.b64encode(image.read_bytes()).decode("ascii")
+            raw = {"input": sample.input if isinstance(sample.input, str) else [m.model_dump(mode="json") for m in sample.input]}
+            freeze_images(raw, Path(params["path"]).parent)
+            sample.input = Sample.model_validate(raw).input
     base = Task(dataset=dataset, scorer=exact(), name="json_task", version=params.get("version", "1"))
     return bind_task(base, agent=agent, agent_params=agent_params, tools=tools,
                      frozen_data=None, runtime=runtime, metric_semantics={"mean": {"unit": "ratio", "direction": "maximize"}, "stderr": {"unit": "ratio", "direction": "minimize"}})
@@ -169,6 +186,13 @@ def build_benchmark(benchmark, variant, *, frozen_data=None, runtime=None):
 
 def apply_execution_limits(task: Task, execution):
     """Experiment caps can tighten, but never remove a benchmark's limits."""
+    from inspect_ai._util.error import PrerequisiteError
+    from inspect_ai.scorer._reducer.registry import validate_reducer
+    for reducer in task.epochs_reducer or []:
+        try:
+            validate_reducer(execution.repetitions, reducer)
+        except PrerequisiteError as exc:
+            raise ConfigurationError(str(exc)) from exc
     caps = {"time_limit": execution.timeout_seconds_per_task,
             "turn_limit": execution.max_turns_per_task,
             "token_limit": execution.budget.max_tokens_per_task}
@@ -205,16 +229,25 @@ def scorer_spec(task, selected):
             groups = item.items() if isinstance(item, dict) else [(None, [item])]
             for key, functions in groups:
                 for function in functions:
+                    from agentexp.benchmarks.inspect import encode
                     info = registry_info(function)
                     semantics = protocol.get("metric_semantics", {})
                     semantics = semantics.get(info.name, semantics.get(info.name.rsplit("/", 1)[-1], {}))
                     declarations.append({"scorer": name, "scorer_log_name": log_name, "scorer_params": registry_params(scorer),
                         "metric": info.name, "metric_params": registry_params(function), "metric_module": function.__module__,
+                        "metric_restore": encode(function, "metric", owner_module=scorer.__module__),
                         "input_key": key, "path": [], "unit": semantics.get("unit", "score"),
                         "direction": semantics.get("direction", "none")})
-    reducer = selected.reducer if selected else "mean"
-    if reducer not in {"mean", "max", "median", "mode"}:
-        raise ConfigurationError("Supported reducers: mean, max, median, mode")
+    reducer = (selected.reducer if selected else None) or "mean"
+    native_reducers = []
+    if task.epochs_reducer:
+        from inspect_ai.scorer._reducer.registry import reducer_log_names
+        native_reducers = reducer_log_names(task.epochs_reducer)
+        if selected and selected.reducer and selected.reducer not in native_reducers:
+            raise ConfigurationError(f"Primary reducer must retain upstream selection: {native_reducers}")
+        reducer = (selected.reducer if selected else None) or native_reducers[0]
+    if reducer not in {"mean", "max", "median", "mode"} and reducer not in native_reducers:
+        raise ConfigurationError("Supported reducers: mean, max, median, mode, and declared native pass_at_k")
     primary = None
     if selected:
         matches = [d for d in declarations if (d["scorer"] == selected.scorer or d["scorer_log_name"] == selected.scorer)
@@ -229,7 +262,7 @@ def scorer_spec(task, selected):
     result = {"scorer": names[0] if len(names) == 1 else None, "metric": None,
               "scorer_log_name": log_names[0] if len(log_names) == 1 else None,
               "unit": "score", "direction": "none", "path": [], **(primary or {}),
-              "reducer": reducer, "all_metrics": declarations, "scorers": names,
+              "reducer": reducer, "all_metrics": [{**d, "reducer": r} for r in native_reducers or [reducer] for d in declarations], "scorers": names,
               "task_version": task.version, "task_config": task.config.model_dump(mode="json", exclude_none=True),
               "task_model": str(task.model) if task.model else None, "protocol": copy.deepcopy(protocol)}
     if result["direction"] not in {"maximize", "minimize", "none"}:
