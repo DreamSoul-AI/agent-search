@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import math
+import copy
+import json
 from collections import Counter, defaultdict
 from types import MappingProxyType
 
 from inspect_ai.scorer import SampleScore, Score
 from inspect_ai.scorer._reducer.registry import create_reducers
-from inspect_ai._util.registry import registry_create
 
-from .config import load_entry
-from .storage import canonical
+from agentexp.config import load_entry
+from agentexp.storage import canonical
+from agentexp.benchmarks.inspect import decode
 
 
 def unavailable(reason, status="N/A", **kwargs):
@@ -38,7 +40,12 @@ def pass_estimates(n, c, k):
     return 1 - comb(n - c) / math.comb(n, k), comb(c) / math.comb(n, k)
 
 
-def primary_metric(rows, spec, repetitions):
+def primary_metric(rows, spec, repetitions, *, allow_structured=False, aggregate_cache=None):
+    if not spec.get("metric"):
+        return unavailable("No unambiguous primary metric selected", sample_ids=[])
+    if spec.get("scorer") and any("scores" in row for row in rows):
+        rows = [{**row, "score": row.get("scores", {}).get(spec["scorer_log_name"]) if spec.get("scorer_log_name") else next((v for k, v in row.get("scores", {}).items()
+                 if k == spec["scorer"] or k.rsplit("/", 1)[-1] == spec["scorer"].rsplit("/", 1)[-1]), None)} for row in rows]
     grouped = defaultdict(list)
     for row in rows:
         grouped[canonical(row["sample_id"])].append(row)
@@ -47,19 +54,46 @@ def primary_metric(rows, spec, repetitions):
     reducer = create_reducers([spec["reducer"]])[0]
     for sid in complete_ids:
         scores = [Score.model_validate(row["score"]) for row in grouped[sid]]
-        reduced.append(SampleScore(sample_id=grouped[sid][0]["sample_id"], score=reducer(scores)))
+        if spec.get("input_key") is not None:
+            key = spec["input_key"]
+            if any(not isinstance(s.value, dict) or key not in s.value for s in scores):
+                return unavailable(f"Official score component missing: {key}", sample_ids=[])
+            scores = [s.model_copy(update={"value": s.value[key]}) for s in scores]
+        try:
+            reduced.append(SampleScore(sample_id=grouped[sid][0]["sample_id"],
+                                       sample_metadata=grouped[sid][0].get("sample_metadata"),
+                                       scorer=spec.get("scorer_log_name", spec.get("scorer")),
+                                       score=reducer(scores)))
+        except Exception as exc:
+            return unavailable(f"Cannot reduce official scores: {exc}", sample_ids=[])
     complete_ids = [grouped[sid][0]["sample_id"] for sid in complete_ids]
     if not reduced:
         return unavailable("No fully scored sample", sample_ids=[])
     try:
-        import importlib
-        if spec.get("metric_module"):
-            importlib.import_module(spec["metric_module"])
-        metric = registry_create("metric", spec["metric"], **spec.get("metric_params", {}))
-        result = metric(reduced)
+        # Cache only within this report, before display-path selection. Include
+        # all scorer inputs (including metadata), order and reduction semantics.
+        key = json.dumps({"metric": spec["metric"], "module": spec.get("metric_module"),
+                          "restore": spec.get("metric_restore"),
+                          "params": spec.get("metric_params", {}), "reducer": spec["reducer"],
+                          "repetitions": repetitions, "input_key": spec.get("input_key"),
+                          "scores": [s.model_dump(mode="json") for s in reduced]}, sort_keys=True) if aggregate_cache is not None else None
+        if aggregate_cache is not None and key in aggregate_cache:
+            result = copy.deepcopy(aggregate_cache[key])
+        else:
+            metric = decode(spec["metric_restore"])
+            result = metric(reduced)
+            if aggregate_cache is not None:
+                aggregate_cache[key] = copy.deepcopy(result)
+        for key in spec.get("path", []):
+            if not isinstance(result, dict) or key not in result:
+                return unavailable(f"Metric output path missing: {spec['path']}", sample_ids=complete_ids)
+            result = result[key]
         if not isinstance(result, (int, float)):
-            return unavailable("Selected metric is not scalar", sample_ids=complete_ids)
-        value = scalar(result, spec.get("unit", "score"), spec.get("direction", "none"), sample_ids=complete_ids)
+            if not allow_structured:
+                return unavailable("Selected metric is not scalar", sample_ids=complete_ids, raw_value=result)
+            value = {"value": result, "status": "available", "sample_ids": complete_ids}
+        else:
+            value = scalar(result, spec.get("unit", "score"), spec.get("direction", "none"), sample_ids=complete_ids)
     except Exception as exc:
         return unavailable(f"Cannot compute registered metric: {exc}", sample_ids=complete_ids)
     if len(complete_ids) != len(grouped):
@@ -108,12 +142,12 @@ def usage_and_cost(calls, billing, local_model=None):
     return token_value, cost_value
 
 
-def summarize(rows, calls, spec, manifest, *, wall_seconds, local_model=None, billing=None, extra_attempts=None, blocked_metrics=None):
+def summarize(rows, calls, spec, manifest, *, wall_seconds, local_model=None, billing=None, extra_attempts=None, blocked_metrics=None, aggregate_cache=None):
     planned = len(rows)
     counts = Counter(r["status"] for r in rows)
     started = planned - counts["not_started"]
     completed = counts["completed"]
-    metrics = {"primary": primary_metric(rows, spec, manifest["execution"]["repetitions"]),
+    metrics = {"primary": primary_metric(rows, spec, manifest["execution"]["repetitions"], aggregate_cache=aggregate_cache),
                "completion_rate": scalar(completed / planned, "ratio", "maximize", numerator=completed, denominator=planned),
                "throughput": scalar(completed / wall_seconds, "rounds/s", "maximize") if wall_seconds else unavailable("No measured wall time")}
     for state in ("error", "timeout", "limit", "cancelled", "interrupted"):
@@ -161,7 +195,7 @@ def summarize(rows, calls, spec, manifest, *, wall_seconds, local_model=None, bi
             metrics[custom["name"]] = unavailable("Required evidence not fully observed")
             continue
         try:
-            output = load_entry(custom["function"])(evidence=immutable(custom_evidence), params=copy_params(custom["params"]))
+            output = load_entry(custom["function"])(evidence=immutable(custom_evidence), params=copy.deepcopy(custom["params"]))
             if not isinstance(output, dict) or "value" not in output:
                 raise ValueError("Metric must return a dict containing value")
             if output["value"] is None and not output.get("reason"):
@@ -178,11 +212,6 @@ def summarize(rows, calls, spec, manifest, *, wall_seconds, local_model=None, bi
             metrics[custom["name"]] = unavailable(f"Custom metric failed: {type(exc).__name__}: {exc}")
     return {"counts": {k: counts[k] for k in ("completed", "error", "timeout", "limit", "cancelled", "interrupted", "not_started")},
             "planned": planned, "started": started, "metrics": metrics}
-
-
-def copy_params(params):
-    import copy
-    return copy.deepcopy(params)
 
 
 def difference(candidate, baseline):

@@ -34,9 +34,16 @@ def main():
     variant.update(agent="agentexp.agents.react:create_agent", agent_params={},
                    tools={"factory": "agentexp.tools:empty"})
     variant["generation"].update(temperature=0, max_tokens=64)
-    config = {"name": "vlm-acceptance", "variants": [variant],
-              "benchmarks": [{"name": "image-color", "factory": "agentexp.benchmarks:json_task",
-                              "params": {"path": "tasks.jsonl"}, "score": {"scorer": "exact", "metric": "mean"}}],
+    registries = {
+        "models": {"profiles": {"selected": {"model": variant["model"], "generation": variant["generation"]}}},
+        "agents": {"react": {"factory": variant["agent"]}},
+        "benchmarks": {"custom": {"image-color": {"factory": "agentexp.benchmarks:json_task",
+                       "params": {"path": "tasks.jsonl"}, "score": {"scorer": "exact", "metric": "mean"}}}},
+    }
+    for name, registry in registries.items():
+        (folder / f"{name}.yaml").write_text(yaml.safe_dump(registry), encoding="utf-8")
+    config = {"name": "vlm-acceptance", "registry": {k: f"{k}.yaml" for k in registries},
+              "matrix": {"agents": ["react"], "models": ["selected"], "benchmarks": ["image-color"]},
               "execution": {"timeout_seconds_per_task": 180, "max_turns_per_task": 2},
               "output": manifest.output.model_dump()}
     path = folder / "experiment.yaml"

@@ -1,0 +1,12 @@
+# Python 3.12; isolated from Inspect (incompatible datasets requirements).
+evalscope[maritime_ocr_bench,cc_ocr_v2,olmocr_bench,ocr_bench,sandbox,refcoco]==1.12.0
+harbor==0.23.0
+# Native rule scoring for NER, IFBench and instruction-following benchmarks.
+seqeval==1.2.2
+emoji==2.16.0
+syllapy==0.8.0
+langdetect==1.0.9
+# Private Java runtime for the official RefCOCO tokenizer and METEOR scorer.
+jdk4py==25.0.2.1
+# Exact official scorer revision declared by EvalScope 1.12.0.
+perspective-gap @ git+https://github.com/WhymustIhaveaname/PerspectiveGap.git@9c6921b3337ff3e6a6a453f68d117a8c1663135e

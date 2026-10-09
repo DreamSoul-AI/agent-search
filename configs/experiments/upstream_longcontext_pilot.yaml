@@ -1,0 +1,41 @@
+# Native long-context protocols, one question each; this is not a full benchmark score.
+name: upstream-longcontext-pilot
+matrix:
+  agents: [react]
+  models: [Qwen3.5-9B-longcontext]
+  benchmarks:
+    - infinite_bench_code_debug
+    - infinite_bench_code_run
+    - infinite_bench_kv_retrieval
+    - infinite_bench_longbook_choice_eng
+    - infinite_bench_longdialogue_qa_eng
+    - infinite_bench_math_calc
+    - infinite_bench_math_find
+    - infinite_bench_number_string
+    - infinite_bench_passkey
+    - longbench_v2
+    - cyse4_malware_analysis
+    - locomo
+    - openai_mrcr
+benchmark_overrides:
+  infinite_bench_code_debug: &one_question {limit: 1}
+  infinite_bench_code_run: *one_question
+  infinite_bench_kv_retrieval: *one_question
+  infinite_bench_longbook_choice_eng: *one_question
+  infinite_bench_longdialogue_qa_eng: *one_question
+  infinite_bench_math_calc: *one_question
+  infinite_bench_math_find: *one_question
+  infinite_bench_number_string: *one_question
+  infinite_bench_passkey: *one_question
+  longbench_v2: *one_question
+  cyse4_malware_analysis: *one_question
+  locomo: *one_question
+  openai_mrcr: *one_question
+execution:
+  concurrency: 1
+  repetitions: 1
+  request_timeout_seconds: 1800
+  timeout_seconds_per_task: 2400
+  max_turns_per_task: 16
+output:
+  root: ../../eval_results

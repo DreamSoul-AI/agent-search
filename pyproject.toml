@@ -9,18 +9,30 @@ description = "Reproducible Agent experiments using Inspect AI"
 requires-python = ">=3.11"
 dependencies = [
   "inspect-ai==0.3.258",
+  "inspect-evals==0.19.0",
   "openai==2.54.0",
   "litellm==1.95.0",
   "pydantic>=2.12,<3",
   "PyYAML>=6,<7",
   "filelock>=3.18,<4",
   "psutil>=7,<8",
+  "Pillow>=12,<13",
 ]
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10", "pytest-asyncio>=1,<2"]
-benchmarks = ["inspect-evals==0.19.0"]
 lifelong = ["lark>=1.2,<2", "watchfiles>=1,<2"]
+benchmarks = [
+  "inspect-evals[ifeval,math,medqa,bfcl]==0.19.0",
+  "pypdf>=5.1,<7",
+  # Inspect Evals' IFEval extra is not published on PyPI; use its pinned source.
+  "instruction-following-eval @ git+https://github.com/josejg/instruction_following_eval@0c495b2f95155e8b10acb919ae283bfb4d5be6e2",
+  # BOLD publishes these through packages/bold, not an inspect-evals extra.
+  "detoxify==0.5.2",
+  "vaderSentiment==3.3.2",
+  "transformers>=5,<6",
+  "torch>=2.14,<3",
+]
 
 [project.scripts]
 agentexp = "agentexp.cli:main"
@@ -30,5 +42,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+# Exercise the installed editable package, as the CLI does. Prepending src
+# shadows its dist-info with egg-info and makes Inspect misidentify task files.
 asyncio_mode = "auto"

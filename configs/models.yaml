@@ -1,5 +1,5 @@
 # One catalog supplies all supported LLM/VLM IDs; no YAML per local model.
-catalog:
+catalog: &catalog
   path: ../../python/dreamark/backend/module/devtools/model_defaults.json
   model_root: ~/.dreamark/models/artifacts
 runtime:
@@ -7,4 +7,29 @@ runtime:
     server_path: C:/dev/llama-cpp-b10621-cuda13/llama-server.exe
     port: 18080
 # Optional named profiles can define a model and generation overrides.
-profiles: {}
+profiles:
+  # Explicit, bounded local profile for the upstream acceptance suites.
+  Qwen3.5-9B-eval:
+    model: &qwen9b_model
+      catalog:
+        <<: *catalog
+        variant: Qwen3.5-9B-Q4_K_M
+      context_size: 32768
+    generation: &eval_generation
+      temperature: 0
+      top_p: 1
+      max_tokens: 2048
+      extra_body:
+        chat_template_kwargs:
+          enable_thinking: false
+  Qwen3.5-9B-longcontext:
+    model:
+      <<: *qwen9b_model
+      context_size: 262144
+    generation: *eval_generation
+  Qwen3.8-27B-eval:
+    model:
+      catalog:
+        <<: *catalog
+        variant: Qwen3.8-27B-UD-IQ3_S
+      context_size: 65536

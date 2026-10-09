@@ -1,11 +1,9 @@
-import os
 import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import psutil
-import pytest
 
 from agentexp import models
 from agentexp.config import ModelConfig

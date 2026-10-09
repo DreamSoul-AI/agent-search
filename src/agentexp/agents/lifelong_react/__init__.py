@@ -10,8 +10,8 @@ from pathlib import Path
 from inspect_ai.model import ModelOutput
 from inspect_ai.tool import ToolDef, ToolParams
 
-from ...config import ConfigurationError
-from ...solvers import AgentResult
+from agentexp.config import ConfigurationError
+from agentexp.agents.base import AgentResult
 
 COGNITIVE_TOOLS = ("think", "intentions", "inspect_channel", "speak_to_user", "schedule_timer")
 
@@ -28,11 +28,13 @@ def load_kernel(source_path):
         raise ConfigurationError("A different Lifelong source is already imported in this process")
 
 
-def specifications(source_path):
+def specifications(source_path, analyze_image=False):
     load_kernel(source_path)
     from app.lifelong_react_app.backend.kernel.tools import specs
     from app.lifelong_react_app.backend.kernel.protocol import FunctionToolSpec
     result = [getattr(specs, name + "_spec")() for name in COGNITIVE_TOOLS]
+    if analyze_image:
+        result.append(specs.analyze_image_spec())
     result.extend([
         FunctionToolSpec("finish_task", "Submit the final answer and end this evaluation task. Follow the benchmark's submission requirements.",
                          {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"], "additionalProperties": False}),
@@ -43,10 +45,12 @@ def specifications(source_path):
 
 
 def tools(*, params):
-    if set(params) != {"source_path"}:
-        raise ConfigurationError("Lifelong tools require source_path")
+    if set(params) - {"source_path", "analyze_image"} or "source_path" not in params:
+        raise ConfigurationError("Lifelong tools require source_path and optional analyze_image")
+    if not isinstance(params.get("analyze_image", False), bool):
+        raise ConfigurationError("analyze_image must be a boolean")
     result = []
-    for spec in specifications(params["source_path"]):
+    for spec in specifications(params["source_path"], params.get("analyze_image", False)):
         async def bound_to_lifelong(**kwargs):
             """Execute a configured native cognitive tool."""
             raise RuntimeError("Cognitive tools must be executed by the Lifelong adapter")
@@ -70,10 +74,22 @@ class LifelongAdapter:
         self.toolkit = None
 
     def fingerprints(self):
-        from ...storage import digest, file_hash
+        from agentexp.storage import digest, file_hash
         root = Path(self.params["source_path"]) / "app/lifelong_react_app/backend/kernel"
         return {"lifelong_kernel": digest({p.relative_to(root).as_posix(): file_hash(p) for p in sorted(root.rglob("*"))
                                            if p.is_file() and p.suffix in {".py", ".md", ".yaml", ".lark"}})}
+
+    def validate_inputs(self, samples, tool_names):
+        from agentexp.agents.media import decode_image
+        for sample in samples:
+            for message in sample.input if isinstance(sample.input, list) else []:
+                for part in message.content if isinstance(message.content, list) else []:
+                    if part.type == "image":
+                        if "analyze_image" not in tool_names:
+                            raise ConfigurationError("Lifelong image tasks require tools.params.analyze_image: true")
+                        decode_image(part.image)
+                    elif part.type != "text":
+                        raise ConfigurationError(f"Lifelong evaluation does not support {part.type} input")
 
     async def run(self, context):
         load_kernel(self.params["source_path"])
@@ -85,7 +101,7 @@ class LifelongAdapter:
         from app.lifelong_react_app.backend.kernel.runtime.lifelong import LifelongRuntime
         from app.lifelong_react_app.backend.kernel.sensors import ContextUsageEventBridge
         from app.lifelong_react_app.backend.kernel.prompts.builder import build_system_prompt
-        from .bridge import ModelBridge, evaluation_runtime
+        from agentexp.agents.lifelong_react.bridge import ModelBridge, evaluation_runtime
         from app.lifelong_react_app.backend.kernel.models.chat import ModelProtocolError
 
         self.context = context
@@ -93,8 +109,10 @@ class LifelongAdapter:
         expected = {s.name for s in specifications(self.params["source_path"])}
         if not expected.issubset(definitions):
             raise ConfigurationError("Configure agentexp.agents.lifelong_react:tools for this Agent")
-        if any(not isinstance(m.content, str) for m in context.messages):
-            raise ConfigurationError("Lifelong adapter currently accepts text task messages only")
+        from agentexp.agents.media import materialize_images
+        if any(isinstance(m.content, list) and any(p.type == "image" for p in m.content) for m in context.messages) and "analyze_image" not in definitions:
+            raise ConfigurationError("Enable analyze_image for Lifelong image tasks")
+        messages = materialize_images(context)
         done = asyncio.get_running_loop().create_future()
         self.bridge = ModelBridge(context, done)
         limit = context._runtime.get("context_size")
@@ -109,7 +127,11 @@ class LifelongAdapter:
             system_prompt=build_system_prompt(context.environment.get("working_directory", context.workspace)) + "\n\nEvaluation contract: use the supplied benchmark tools for task files and commands. "
                           "The host workspace is private Agent state, not the task repository. "
                           "speak_to_user reports progress only; request_human is the only way to ask for assistance. "
-                          "Call finish_task with your final answer when work is complete. " +
+                          "Call finish_task with your final answer when work is complete. "
+                          "Benchmark answer-format instructions apply to the answer argument of finish_task. "
+                          "Plain assistant text does not submit an answer or end this evaluation. " +
+                          ("For supplied input_images files, use analyze_image with execution_target="
+                           + str(context._runtime.get("execution_target")) + ". The tool uses the experiment model; omit model_hint. " if "analyze_image" in definitions else "") +
                           context.environment.get("submission_instructions", "For coding tasks, commit your changes before finish_task."),
         )
         self.store = PersistentStore(config.database_path)
@@ -138,7 +160,7 @@ class LifelongAdapter:
         for category in self.evidence_capabilities:
             context.mark_evidence(category, "complete", "All model requests use Inspect; native cognitive and benchmark tool calls are recorded; intervention uses the configured callback")
         context.emit_event("lifelong_started", {"source_path": self.params["source_path"], "state_policy": "per_sample", "tools": sorted(definitions)})
-        for message in context.messages:
+        for message in messages:
             self.runtime.enqueue_user_message(message.text)
         await self.runtime.start()
         answer = await done

@@ -2,7 +2,7 @@
 import argparse
 import sys
 
-from agentexp.scheduling import scheduled_run
+from agentexp.runner import scheduled_run
 from agentexp.storage import BusyError
 
 

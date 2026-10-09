@@ -6,13 +6,14 @@ import json
 import os
 import re
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
-from .config import ConfigurationError, load_entry
+from agentexp.config import ConfigurationError, load_entry
 
 
 class BusyError(RuntimeError):
@@ -69,7 +70,17 @@ def atomic_json(path: str | Path, value):
             json.dump(value, out, ensure_ascii=False, indent=2, allow_nan=False)
             out.flush()
             os.fsync(out.fileno())
-        os.replace(temporary, path)
+        for attempt in range(7):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError as exc:
+                # Windows readers/scanners can briefly deny rename even though
+                # both files are writable. Keep the old file intact and retry
+                # the atomic operation; never fall back to truncating it.
+                if os.name != "nt" or getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 6:
+                    raise
+                time.sleep(0.01 * 2**attempt)
     finally:
         temporary.unlink(missing_ok=True)
 

@@ -1,16 +1,16 @@
 """Read native logs without running Agent code; reports never overwrite evidence."""
 from __future__ import annotations
 
-import copy
 import time
 from datetime import datetime
 from collections import defaultdict
 from pathlib import Path
 
 from inspect_ai.log import read_eval_log
+from agentexp.config import ConfigurationError
 
-from .metrics import difference, pareto, primary_metric, summarize, unavailable
-from .storage import atomic_json, canonical, digest, read_json, unique_directory
+from agentexp.metrics import difference, pareto, primary_metric, summarize, unavailable
+from agentexp.storage import atomic_json, canonical, digest, read_json, unique_directory
 
 
 def _status(sample):
@@ -18,10 +18,11 @@ def _status(sample):
         return "timeout" if sample.limit.type in {"time", "working"} else "cancelled" if sample.limit.type == "operator" else "limit"
     if sample.error:
         return "error"
-    return "completed" if sample.scores else "error"
+    return "completed"
 
 
 def read_unit(run_dir, plan, unit):
+    from agentexp.markdown_report import sample_detail
     selected = {}
     calls = {}
     attempts = {}
@@ -65,8 +66,13 @@ def read_unit(run_dir, plan, unit):
                         call["usage"] = None
                 calls[call["id"]] = call
                 sample_calls.append(call["id"])
-            names = [n for n in sample.scores or {} if n == spec["scorer"] or n.rsplit("/", 1)[-1] == spec["scorer"].rsplit("/", 1)[-1]]
+            names = [n for n in sample.scores or {} if spec.get("scorer") and
+                     (n == spec["scorer"] or n.rsplit("/", 1)[-1] == spec["scorer"].rsplit("/", 1)[-1])]
+            if spec.get("scorer_log_name"):
+                names = [spec["scorer_log_name"]] if spec["scorer_log_name"] in (sample.scores or {}) else []
             score = sample.scores[names[0]].model_dump(mode="json") if len(names) == 1 else None
+            if score is None and sample.scores and spec.get("scorer") is None:
+                score = {"value": {k: v.value for k, v in sample.scores.items()}, "explanation": "Multiple official scorers; no primary scorer selected"}
             value = score["value"] if score else None
             success = True if score and value in spec["protocol"]["success_values"] else False if score and value in spec["protocol"]["failure_values"] else None
             interventions = metadata.get("interventions", [])
@@ -75,12 +81,20 @@ def read_unit(run_dir, plan, unit):
             if coverage.get("intervention", {}).get("status") == "complete" and all(i["source"] != "unknown" for i in interventions):
                 assistance = "human_assisted" if any(i["source"] == "human" and i["status"] == "answered" for i in interventions) else "autonomous"
             row = {"sample_id": sample.id, "epoch": sample.epoch, "sample_uuid": sample.uuid, "attempt_id": identity,
+                   "sample_metadata": sample.metadata,
                    "status": _status(sample), "score": score, "success": success,
+                   "scores": {k: v.model_dump(mode="json") for k, v in (sample.scores or {}).items()},
+                   "scoring_status": "scored" if sample.scores else "unscored" if not spec.get("scorers", [spec.get("scorer")]) else "missing",
                    "total_seconds": sample.total_time, "agent_seconds": metadata.get("agent_seconds"),
                    "setup_seconds": setup_seconds, "scoring_seconds": sum(scoring_durations) if scoring_durations else None,
                    "coverage": coverage, "interventions": interventions, "assistance": assistance,
                    "artifacts": [e["payload"] for e in notes if e["kind"] == "artifact"], "events": events,
                    "call_ids": sample_calls, "log": str(path.relative_to(run_dir)), "recovered": False}
+            try:
+                row["detail"] = sample_detail(row, sample, run_dir)
+            except Exception as exc:
+                row["detail"] = sample_detail(row)
+                row["detail"]["read_issue"] = f"样本详情提取失败：{type(exc).__name__}: {exc}"
             attempts[identity] = row
             key = canonical([sample.id, sample.epoch])
             prior = selected.get(key)
@@ -114,12 +128,15 @@ def read_unit(run_dir, plan, unit):
 
 
 def build_report(run_paths):
-    from .runner import framework_hash, versions
-    report = {"schema_version": 1, "created_at": time.time(), "reporter": {"framework_sha256": framework_hash(), "versions": versions()},
+    from agentexp.runner import framework_hash, versions
+    aggregate_cache = {}
+    report = {"schema_version": 4, "created_at": time.time(), "reporter": {"framework_sha256": framework_hash(), "versions": versions()},
               "runs": [], "tables": [], "comparisons": []}
     for run_dir in run_paths:
         run_dir = Path(run_dir).resolve()
         plan = read_json(run_dir / "manifest.lock.json")
+        if plan.get("schema_version") != 4:
+            raise ConfigurationError("Unsupported experiment snapshot version; existing rendered reports remain readable")
         index = read_json(run_dir / "run.json")
         if any(r["run_id"] == run_dir.name for r in report["runs"]):
             raise ValueError("Each input run must have a unique run_id")
@@ -135,24 +152,28 @@ def build_report(run_paths):
             local = f"openai-api/agentexp/{variant['model']['model_name']}" if variant["model"]["type"] == "llama_cpp" else None
             blocked = {}
             for custom in plan["manifest"]["metrics"]["custom"]:
-                from .storage import entry_fingerprint
+                from agentexp.storage import entry_fingerprint
                 try:
                     if entry_fingerprint(custom["function"]) != plan["entries"][custom["function"]]:
                         blocked[custom["name"]] = "Metric implementation changed since the run"
                 except Exception as exc:
                     blocked[custom["name"]] = f"Metric implementation unavailable: {exc}"
             summary = summarize(rows, calls, spec, plan["manifest"], wall_seconds=wall if not incomplete_wall else None,
-                                local_model=local, billing=plan["billing"], extra_attempts=attempts, blocked_metrics=blocked)
+                                local_model=local, billing=plan["billing"], extra_attempts=attempts, blocked_metrics=blocked, aggregate_cache=aggregate_cache)
             if incomplete_wall:
                 summary["metrics"]["throughput"] = unavailable("Wall time missing for an interrupted segment")
+            official_metrics = []
+            for declaration in spec.get("all_metrics", []):
+                metric_spec = declaration
+                official_metrics.append({"definition": declaration, "result": primary_metric(rows, metric_spec, plan["manifest"]["execution"]["repetitions"], allow_structured=True, aggregate_cache=aggregate_cache)})
             report["tables"].append({"run_id": run_dir.name, "variant": unit["variant"], "benchmark": unit["benchmark"],
                                      "dataset_sha256": plan["benchmarks"][unit["benchmark"]]["sha256"],
-                                     "score_spec": spec, "wall_seconds": wall if not incomplete_wall else None,
+                                     "score_spec": spec, "official_metrics": official_metrics, "wall_seconds": wall if not incomplete_wall else None,
                                      **summary, "rows": rows, "calls": calls, "attempts": attempts, "log_issues": issues,
                                      "attempt_counts": {"observed": len(attempts), "historical_errors": sum(a["status"] == "error" for a in attempts),
                                                         "unlogged": sum(a.get("unlogged", False) for a in attempts), "recovered_rounds": sum(r.get("recovered", False) for r in rows)},
                                      "assistance_groups": {g: {"rounds": sum(r["assistance"] == g for r in rows),
-                                         "primary": primary_metric([r for r in rows if r["assistance"] == g], spec, plan["manifest"]["execution"]["repetitions"])}
+                                         "primary": primary_metric([r for r in rows if r["assistance"] == g], spec, plan["manifest"]["execution"]["repetitions"], aggregate_cache=aggregate_cache)}
                                          for g in ("autonomous", "human_assisted", "unknown")}})
     for run in report["runs"]:
         plan = run["plan"]
@@ -171,7 +192,7 @@ def build_report(run_paths):
                         report["comparisons"].append({"baseline": [base["run_id"], base["variant"]],
                                                       "candidate": [candidate["run_id"], candidate["variant"]], "benchmark": benchmark,
                                                       "condition_differences": differences, "descriptive_only": bool(differences),
-                                                      "deltas": paired_differences(base, candidate, plan["manifest"], candidate_plan["manifest"])})
+                                                      "deltas": paired_differences(base, candidate, plan["manifest"], candidate_plan["manifest"], aggregate_cache=aggregate_cache)})
     return report
 
 
@@ -188,6 +209,8 @@ def condition_differences(a, av, b, bv, controlled, benchmark):
             differences.append(field)
     if a["variants"][av]["benchmarks"][benchmark] != b["variants"][bv]["benchmarks"][benchmark]:
         differences.append("benchmark_protocol")
+    if "generation" not in differences and a["variants"][av]["benchmarks"][benchmark]["generation"] != b["variants"][bv]["benchmarks"][benchmark]["generation"]:
+        differences.append("generation")
     if a["versions"] != b["versions"]:
         differences.append("dependencies")
     for field in ("model_sha256", "server_sha256", "generation"):
@@ -206,8 +229,9 @@ def runtime_gaps(tables, controlled):
                                             for table in tables for r in table["rows"])]
 
 
-def paired_differences(base, candidate, base_manifest, candidate_manifest):
+def paired_differences(base, candidate, base_manifest, candidate_manifest, *, aggregate_cache=None):
     deltas = {}
+    summaries = {}
     total_ids = {canonical(r["sample_id"]) for r in base["rows"]}
     for name, value in candidate["metrics"].items():
         previous = base["metrics"].get(name, {})
@@ -223,9 +247,12 @@ def paired_differences(base, candidate, base_manifest, candidate_manifest):
                 # sample_ids belong to the built-in primary/reliability metrics.
                 if name != "primary" and not name.startswith(("pass@", "pass^")):
                     break
-                settings = copy.deepcopy(manifest)
-                settings["metrics"]["custom"] = []
-                metrics.append(summarize(rows, [], table["score_spec"], settings, wall_seconds=None)["metrics"][name])
+                key = (id(table), frozenset(common))
+                if key not in summaries:
+                    settings = {**manifest, "metrics": {**manifest["metrics"], "custom": []}}
+                    summaries[key] = summarize(rows, [], table["score_spec"], settings, wall_seconds=None,
+                                               aggregate_cache=aggregate_cache)["metrics"]
+                metrics.append(summaries[key][name])
             if len(metrics) == 2:
                 deltas[name] = {**difference(metrics[1], metrics[0]), "sample_ids": [r["sample_id"] for r in base["rows"] if r["epoch"] == 1 and canonical(r["sample_id"]) in common],
                     "coverage": len(common) / len(total_ids), "subset": common != total_ids,
@@ -261,7 +288,7 @@ def generate_report(run_paths, output=None, pareto_metrics=None):
         destination.mkdir(parents=True, exist_ok=False)
     else:
         destination = unique_directory(run_paths[0] / "reports")
-    from .markdown_report import render_markdown
+    from agentexp.markdown_report import render_markdown
     (destination / "report.md").write_text(render_markdown(report, destination), encoding="utf-8")
     atomic_json(destination / "report.json", json_evidence(report))
     return destination

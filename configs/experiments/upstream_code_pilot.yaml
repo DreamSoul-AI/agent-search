@@ -1,0 +1,31 @@
+# Verify native Docker scoring and all declared epoch reducers; not a full benchmark score.
+name: upstream-code-pilot
+matrix:
+  agents:
+  - react
+  models:
+  - Qwen3.5-9B-eval
+  benchmarks:
+  - humaneval
+  - mbpp
+  - apps
+  - humaneval_plus
+  - mbpp_plus
+benchmark_overrides:
+  humaneval:
+    limit: 1
+  mbpp:
+    limit: 1
+  apps:
+    limit: 1
+  humaneval_plus:
+    limit: 1
+  mbpp_plus:
+    limit: 1
+execution:
+  concurrency: 1
+  repetitions: 5
+  request_timeout_seconds: 180
+  timeout_seconds_per_task: 600
+output:
+  root: ../../eval_results

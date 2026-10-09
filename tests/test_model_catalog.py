@@ -1,10 +1,10 @@
+from tests.conftest import write_experiment, edit_registry
 import json
 from pathlib import Path
 
 import pytest
-import yaml
 
-from agentexp.catalog import catalog_models
+from agentexp.models.catalog import catalog_models
 from agentexp.config import ConfigurationError, ModelConfig, load_manifest
 from agentexp.models import server_arguments
 from agentexp.runner import generation_config, prepare, check_snapshot
@@ -27,8 +27,9 @@ def test_qwen_catalog_startup_and_generation_match(make_manifest, tmp_path):
     weight.touch()
     projector = tmp_path / "mmproj-F16.gguf"
     projector.write_bytes(b"projector")
-    raw["variants"][0]["model"] = {"catalog": {"path": str(CATALOG), "variant": weight.stem, "model_root": str(tmp_path)}}
-    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with edit_registry(path, "models") as registry:
+        registry["profiles"]["model"]["model"] = {"catalog": {"path": str(CATALOG), "variant": weight.stem, "model_root": str(tmp_path)}}
+    write_experiment(path, raw)
     manifest = load_manifest(path)
     model = manifest.variants[0].model
     args = server_arguments(model, "llama-server")
@@ -53,19 +54,20 @@ def test_vlm_resolves_projector_and_freezes_its_hash(make_manifest, tmp_path):
     weight.touch()
     projector = tmp_path / "mmproj-F16.gguf"
     projector.write_bytes(b"projector")
-    raw["variants"][0]["model"] = {"catalog": {"path": str(CATALOG), "variant": weight.stem},
-                                   "model_path": str(weight), "server_path": sys.executable,
-                                   "runtime_options": {"warmup": False}}
-    raw["variants"][0]["generation"] = {"temperature": 0, "max_tokens": 32,
+    with edit_registry(path, "models") as registry:
+        registry["profiles"]["model"]["model"] = {"catalog": {"path": str(CATALOG), "variant": weight.stem},
+                                       "model_path": str(weight), "server_path": sys.executable,
+                                       "runtime_options": {"warmup": False}}
+    raw["generation"] = {"temperature": 0, "max_tokens": 32,
                                         "extra_body": {"chat_template_kwargs": {"enable_thinking": True}}}
-    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    write_experiment(path, raw)
     manifest = load_manifest(path)
     model = manifest.variants[0].model
     assert model.mmproj_path == str(projector) and model.modalities == ["text", "image"]
     assert "--mmproj" in server_arguments(model, sys.executable)
     plan, _ = prepare(manifest)
-    assert plan["variants"]["v0"]["mmproj_sha256"]
-    assert plan["variants"]["v0"]["generation"]["extra_body"]["chat_template_kwargs"]["enable_thinking"]
+    assert plan["variants"]["v0--model"]["mmproj_sha256"]
+    assert plan["variants"]["v0--model"]["generation"]["extra_body"]["chat_template_kwargs"]["enable_thinking"]
     projector.write_bytes(b"changed")
     with pytest.raises(ConfigurationError, match="projection"):
         check_snapshot(plan)
@@ -73,15 +75,16 @@ def test_vlm_resolves_projector_and_freezes_its_hash(make_manifest, tmp_path):
 
 def test_cloud_catalog_uses_litellm_and_does_not_load_weights(make_manifest, monkeypatch):
     path, raw = make_manifest()
-    raw["variants"][0]["model"] = {"catalog": {"path": str(CATALOG), "variant": "cloud-openrouter-xiaomi-mimo-v2.5"}}
-    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with edit_registry(path, "models") as registry:
+        registry["profiles"]["model"]["model"] = {"catalog": {"path": str(CATALOG), "variant": "cloud-openrouter-xiaomi-mimo-v2.5"}}
+    write_experiment(path, raw)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-not-a-real-key")
     manifest = load_manifest(path)
     model = manifest.variants[0].model
     assert model.type == "litellm" and model.model_name == "openrouter/xiaomi/mimo-v2.5"
     assert model.model_path is None and model.stream is True
     plan, _ = prepare(manifest)
-    generation = plan["variants"]["v0"]["generation"]
+    generation = plan["variants"]["v0--model"]["generation"]
     assert generation["temperature"] == 1 and generation["timeout"] == 60
     assert "top_k" not in generation.get("extra_body", {})
     assert "test-not-a-real-key" not in json.dumps(plan)
@@ -94,7 +97,7 @@ def test_reject_ambiguous_or_unsafe_startup_options(options):
         ModelConfig(type="llama_cpp", model_name="test", model_path="test.gguf", runtime_options=options)
 
 
-def test_local_image_is_frozen_and_llm_rejects_it(make_manifest, tmp_path):
+def test_local_image_is_frozen_and_llm_rejects_it(make_manifest, tmp_path, monkeypatch):
     import base64
     from agentexp.benchmarks import build_benchmark
     from agentexp.storage import atomic_json
@@ -103,15 +106,26 @@ def test_local_image_is_frozen_and_llm_rejects_it(make_manifest, tmp_path):
     image.write_bytes(b"image bytes for snapshot test")
     sample = {"id": "picture", "input": [{"role": "user", "content": [{"type": "image", "image": "picture.png"}]}], "target": "42"}
     path, raw = make_manifest(samples=[sample])
-    raw["variants"][0]["model"]["modalities"] = ["text", "image"]
-    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with edit_registry(path, "models") as registry:
+        registry["profiles"]["model"]["model"]["modalities"] = ["text", "image"]
+    write_experiment(path, raw)
     manifest = load_manifest(path)
     plan, datasets = prepare(manifest)
     frozen = tmp_path / "frozen.json"
     atomic_json(frozen, datasets["tiny"])
     image.unlink()
+    import agentexp.benchmarks as benchmarks
+    native_read, reads = benchmarks.read_json, []
+    def read(path):
+        reads.append(path)
+        return native_read(path)
+    monkeypatch.setattr(benchmarks, "read_json", read)
     task = build_benchmark(manifest.benchmarks[0], manifest.variants[0], frozen_data={"path": str(frozen), "sha256": plan["benchmarks"]["tiny"]["sha256"]})
+    assert reads == [str(frozen)]
     assert task.dataset[0].input[0].content[0].image == "data:image/png;base64," + base64.b64encode(b"image bytes for snapshot test").decode()
+    atomic_json(frozen, {**datasets["tiny"], "name": "tampered"})
+    with pytest.raises(ConfigurationError, match="Frozen dataset has changed"):
+        build_benchmark(manifest.benchmarks[0], manifest.variants[0], frozen_data={"path": str(frozen), "sha256": plan["benchmarks"]["tiny"]["sha256"]})
     image.write_bytes(b"changed")
     manifest.variants[0].model.modalities = ["text"]
     with pytest.raises(ConfigurationError, match="modalities"):
