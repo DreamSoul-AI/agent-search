@@ -10,7 +10,7 @@ from agentexp.storage import file_hash, read_json
 # Defaults inherited from the lower-layer router's [*] section. Variant options
 # override these; the complete resolved set is frozen in the experiment.
 ROUTER_DEFAULTS = {"ctx-size": 4096, "batch-size": 2048, "ubatch-size": 512,
-                   "n-gpu-layers": -1, "mmap": True, "op-offload": True, "warmup": True}
+                   "n-gpu-layers": -1, "load-mode": "mmap", "op-offload": True, "warmup": True}
 
 
 def catalog_models(path: str | Path) -> dict[str, dict[str, Any]]:
@@ -64,7 +64,7 @@ def resolve_catalogs(manifest: dict, base: Path) -> None:
         if len(profiles) != 1:
             raise ConfigurationError("Catalog variant must select one chat algorithm profile")
         profile = profiles.pop()
-        algorithm = read_json(algorithm_path)["algorithms"][profile]["config_template"]
+        algorithm = read_json(algorithm_path)["algorithms"][profile]["config_template"]["generation"]
         generation = {"max_tokens": algorithm.get("max_new_tokens"),
                       **{k: algorithm[k] for k in ("temperature", "top_p") if k in algorithm}}
         extra = {k: algorithm[k] for k in (("top_k", "min_p") if local else ("min_p",)) if algorithm.get(k) is not None}

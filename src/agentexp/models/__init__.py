@@ -21,8 +21,8 @@ from agentexp.storage import CleanupError, atomic_json, digest, file_hash, read_
 # Model identity, file paths, networking and process management stay typed fields.
 POSITIVE = {"batch-size", "ubatch-size", "threads", "threads-batch", "parallel"}
 NONNEGATIVE = {"cache-ram", "ctx-checkpoints", "n-cpu-moe", "spec-draft-n-max", "cache-reuse"}
-BOOLEANS = {"kv-offload", "no-kv-offload", "mmap", "op-offload", "warmup", "no-mmproj-offload"}
-STRINGS = {"cache-type-k", "cache-type-v", "spec-draft-type-k", "spec-draft-type-v", "spec-type"}
+BOOLEANS = {"kv-offload", "no-kv-offload", "op-offload", "warmup", "no-mmproj-offload"}
+STRINGS = {"cache-type-k", "cache-type-v", "spec-draft-type-k", "spec-draft-type-v", "spec-type", "load-mode"}
 CHOICES = {"fit": {"on", "off"}, "flash-attn": {"on", "off", "auto"}}
 
 
