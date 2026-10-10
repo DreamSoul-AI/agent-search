@@ -37,9 +37,10 @@ def test_qwen_catalog_startup_and_generation_match(make_manifest, tmp_path):
     assert args[args.index("--mmproj") + 1] == str(projector)
     assert args[args.index("--ctx-size") + 1] == "65536"
     for key, value in {"flash-attn": "on", "cache-type-k": "q4_0", "cache-type-v": "q4_0",
-                       "spec-type": "draft-mtp", "spec-draft-n-max": "2", "threads": "20", "batch-size": "512"}.items():
+                       "spec-type": "draft-mtp", "spec-draft-n-max": "2", "threads": "20", "batch-size": "512", "load-mode": "mmap"}.items():
         assert args[args.index(f"--{key}") + 1] == value
     assert "--warmup" in args and "--no-warmup" not in args
+    assert "--mmap" not in args and "--no-mmap" not in args
     config = generation_config(manifest, manifest.variants[0])
     assert config["temperature"] == 1 and config["top_p"] == 0.95
     assert "max_tokens" not in config
@@ -91,7 +92,7 @@ def test_cloud_catalog_uses_litellm_and_does_not_load_weights(make_manifest, mon
 
 
 @pytest.mark.parametrize("options", [{"model": "other.gguf"}, {"threads": "20"}, {"warmup": "false"},
-                                     {"kv-offload": True, "no-kv-offload": False}])
+                                     {"kv-offload": True, "no-kv-offload": False}, {"mmap": True}, {"load-mode": True}])
 def test_reject_ambiguous_or_unsafe_startup_options(options):
     with pytest.raises((ValueError, ConfigurationError)):
         ModelConfig(type="llama_cpp", model_name="test", model_path="test.gguf", runtime_options=options)
