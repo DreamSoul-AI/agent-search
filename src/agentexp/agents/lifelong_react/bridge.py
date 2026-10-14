@@ -244,5 +244,6 @@ def evaluation_runtime(context, bridge, store, services, timing):
         return registry
 
     return ToolRuntime(context.workspace, store, services, timing,
+                       external_provider="unavailable", external_variant_id="unavailable",
                        agent_transport=UnavailableCapability(), capability_executor=ImageCapability(context, bridge),
                        configure_tools=configure)

@@ -36,6 +36,7 @@ def test_qwen_catalog_startup_and_generation_match(make_manifest, tmp_path):
     assert model.modalities == ["text", "image"]
     assert args[args.index("--mmproj") + 1] == str(projector)
     assert args[args.index("--ctx-size") + 1] == "65536"
+    assert args[args.index("--parallel") + 1] == "-1"
     for key, value in {"flash-attn": "on", "cache-type-k": "q4_0", "cache-type-v": "q4_0",
                        "spec-type": "draft-mtp", "spec-draft-n-max": "2", "threads": "20", "batch-size": "512", "load-mode": "mmap"}.items():
         assert args[args.index(f"--{key}") + 1] == value
