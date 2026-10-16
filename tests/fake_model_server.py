@@ -7,6 +7,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--port", type=int)
 parser.add_argument("--alias")
 parser.add_argument("--ctx-size", type=int)
+parser.add_argument("--parallel", type=int, default=1)
 args, _ = parser.parse_known_args()
 
 
@@ -17,7 +18,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         payload = {"status": "ok"}
         if self.path == "/props":
-            payload = {"default_generation_settings": {"n_ctx": args.ctx_size}}
+            context = args.ctx_size if args.parallel == -1 else args.ctx_size // args.parallel
+            payload = {"default_generation_settings": {"n_ctx": context}}
         elif self.path == "/v1/models":
             payload = {"data": [{"id": args.alias}]}
         data = json.dumps(payload).encode()

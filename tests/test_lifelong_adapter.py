@@ -22,6 +22,24 @@ def isolate_kernel_import_path(monkeypatch):
     monkeypatch.setattr(sys, "path", sys.path.copy())
 
 
+def test_evaluation_runtime_exposes_only_configured_tools(tmp_path):
+    from contextlib import closing
+    from types import SimpleNamespace
+    from inspect_ai.tool import ToolDef
+    from agentexp.agents.lifelong_react import tools
+
+    configured = tools(params={"source_path": SOURCE})
+    from agentexp.agents.lifelong_react.bridge import evaluation_runtime
+    from app.lifelong_react_app.backend.kernel.runtime.store import PersistentStore
+    from app.lifelong_react_app.backend.kernel.runtime.notify import RuntimeServices
+    from app.lifelong_react_app.backend.kernel.runtime.timing import TimingRecorder
+
+    context = SimpleNamespace(workspace=tmp_path, tools=configured)
+    with closing(PersistentStore(tmp_path / "lifelong.sqlite3")) as store:
+        with closing(evaluation_runtime(context, None, store, RuntimeServices(store), TimingRecorder(store))) as runtime:
+            assert {spec.name for spec in runtime.specs} == {ToolDef(tool).name for tool in configured}
+
+
 @pytest.fixture
 def lifelong_server(request):
     calls = []

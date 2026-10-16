@@ -32,7 +32,8 @@ def validate_options(options: dict[str, Any]) -> None:
         raise ConfigurationError(f"Unsupported or service-owned llama.cpp options: {sorted(unknown)}")
     for key, value in options.items():
         if key in POSITIVE | NONNEGATIVE:
-            if type(value) is not int or value < (1 if key in POSITIVE else 0):
+            if type(value) is not int or (value < (1 if key in POSITIVE else 0)
+                                         and not (key == "parallel" and value == -1)):
                 raise ConfigurationError(f"Invalid integer for llama.cpp {key}")
         elif key in BOOLEANS:
             if type(value) is not bool:
@@ -195,7 +196,10 @@ class ModelService:
             if model.model_name not in [m.get("id") for m in identities.get("data", [])]:
                 raise ModelServiceError("llama-server model identity differs from the requested alias")
             actual_context = self.record["properties"].get("default_generation_settings", {}).get("n_ctx")
-            if actual_context != model.context_size // model.runtime_options.get("parallel", 1):
+            parallel = model.runtime_options.get("parallel", 1)
+            # Automatic slots share the full KV context instead of fixed partitions.
+            expected_context = model.context_size if parallel == -1 else model.context_size // parallel
+            if actual_context != expected_context:
                 raise ModelServiceError("llama-server context size could not be verified against the manifest")
             self.record["models"] = identities
             self.record["load_seconds"] = time.time() - started
