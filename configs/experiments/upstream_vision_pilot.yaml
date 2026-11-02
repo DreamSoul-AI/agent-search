@@ -1,14 +1,9 @@
 # One native image question per benchmark and Agent; no capability score claim.
 name: upstream-vision-pilot
 matrix:
-  agents: [react, lifelong]
+  agents: [react]
   models: [Qwen3.8-27B-eval]
   benchmarks: [docvqa, mmmu_multiple_choice, lab_bench_figqa, lab_bench_tableqa]
-agent_overrides:
-  lifelong:
-    tools:
-      params:
-        analyze_image: true
 generation:
   temperature: 0
   top_p: 0.95

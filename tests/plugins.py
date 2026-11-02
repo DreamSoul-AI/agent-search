@@ -49,10 +49,6 @@ def create_agent(*, params):
     return FixtureAgent(params)
 
 
-def lifelong_bash_tools(*, params):
-    from agentexp.agents.lifelong_react import tools
-    from agentexp.benchmarks.sandbox import bash
-    return [*tools(params=params), bash()]
 
 
 async def automatic_help(*, request):

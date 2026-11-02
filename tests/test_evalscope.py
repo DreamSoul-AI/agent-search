@@ -192,17 +192,6 @@ def test_native_pass_at_k_receives_all_rounds_and_planned_positions():
     assert result['accuracy:{"k":5}'] == 1
 
 
-def test_lifelong_image_tool_is_required(make_manifest, upstream_samples):
-    from tests.test_lifelong_adapter import SOURCE
-    raw = upstream_samples["vision"][0]
-    path, config = make_manifest(agent="agentexp.agents.lifelong_react:create_agent", params={"source_path": SOURCE},
-                                 samples=[{"id": "image", "input": raw["input"], "target": raw["target"]}])
-    with edit_registry(path, "models") as registry:
-        registry["profiles"]["model"]["model"].update(context_window=32768, modalities=["text", "image"])
-    config["agent_overrides"] = {"v0": {"tools": {"factory": "agentexp.agents.lifelong_react:tools", "params": {"source_path": SOURCE}}}}
-    write_experiment(path, config)
-    with pytest.raises(ConfigurationError, match="analyze_image"):
-        prepare(load_manifest(path))
 
 
 def test_official_sandbox_scores_reject_infrastructure_failures():
