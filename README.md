@@ -9,7 +9,7 @@
 
 ```powershell
 py -3.13 -m venv .venv
-.venv/Scripts/python.exe -m pip install -e '.[test,lifelong,benchmarks]' -c requirements/inspect-windows-py313.lock
+.venv/Scripts/python.exe -m pip install -e '.[test,benchmarks]' -c requirements/inspect-windows-py313.lock
 py -3.12 -m venv .evalscope-venv
 .evalscope-venv/Scripts/python.exe -m pip install -r requirements/evalscope.txt -c requirements/evalscope-windows-py312.lock
 ```
@@ -35,8 +35,8 @@ EvalScope 的已接入代码评分使用官方 ms-enclave 沙箱和测试程序�
 
 ```powershell
 .venv/Scripts/python.exe -X utf8 -m agentexp benchmarks --query gpqa
-.venv/Scripts/python.exe -X utf8 -m agentexp validate configs/experiments/lifelong_suite.yaml
-.venv/Scripts/python.exe -X utf8 -m agentexp run configs/experiments/lifelong_suite.yaml
+.venv/Scripts/python.exe -X utf8 -m agentexp validate configs/experiments/upstream_text_pilot.yaml
+.venv/Scripts/python.exe -X utf8 -m agentexp run configs/experiments/upstream_text_pilot.yaml
 .venv/Scripts/python.exe -X utf8 -m agentexp resume eval_results/<run_id>
 .venv/Scripts/python.exe -X utf8 -m agentexp report eval_results/<run_id>
 ```
@@ -58,7 +58,7 @@ RefCOCO 保留默认 `bbox` 描述模式，主指标取官方 CIDEr，其余六�
 也可使用同一矩阵解析流程直接指定名称：
 
 ```powershell
-.venv/Scripts/python.exe -X utf8 -m agentexp run --agents lifelong --models Qwen3.8-27B-UD-IQ3_S --benchmarks gpqa_diamond --limit 3
+.venv/Scripts/python.exe -X utf8 -m agentexp run --agents react --models Qwen3.8-27B-UD-IQ3_S --benchmarks gpqa_diamond --limit 3
 ```
 
 模型配置从 `configs/models.yaml` 读取，支持 DreamArk 模型目录、命名 profile、模型别名。Agent 在 `configs/agents.yaml` 定义。先按机器实际位置调整模型根目录和 llama-server 路径。云端密钥只配置环境变量名，不写入 YAML。
@@ -68,18 +68,12 @@ RefCOCO 保留默认 `bbox` 描述模式，主指标取官方 CIDEr，其余六�
 ```yaml
 name: agent-pilot
 matrix:
-  agents: [lifelong]
+  agents: [react]
   models: [Qwen3.8-27B-UD-IQ3_S]
-  benchmarks: [gpqa_diamond, mmmu_pro, deep_swe, terminal_bench_v2_1]
-agent_overrides:
-  lifelong:
-    tools:
-      params: {analyze_image: true}
+  benchmarks: [gpqa_diamond, mmmu_pro]
 benchmark_overrides:
   gpqa_diamond: {limit: 3}
   mmmu_pro: {limit: 3}
-  deep_swe: {limit: 3}
-  terminal_bench_v2_1: {limit: 3}
 generation:
   max_tokens: null
 execution:
@@ -128,7 +122,7 @@ custom:
 Inspect 来源目前支持已验证的文本／图片提示构造与一次生成回调协议，以及使用官方默认 Docker 环境的代码评分。默认镜像须先通过 `docker pull aisiuk/inspect-tool-support` 准备；实验冻结镜像的仓库摘要，Inspect 负责容器启动、评分与清理。自定义沙箱、多轮控制流或其他媒体协议需要明确适配。目录中的其他任务不代表已验证支持。
 EvalScope 桥接复用数据加载、提示构造、答案提取、规则评分和聚合；内置 Agent、额外裁判模型、批量评分及特殊工具协议不会被静默执行。需要这些能力但尚无桥接的任务明确拒绝。
 
-MMLU 的非 CoT 协议要求 Agent 声明单次生成能力并且不使用执行工具。Lifelong 图像题需要 VLM 模型及 `analyze_image`。不能以普通 MMMU 替代 MMMU-Pro。
+MMLU 的非 CoT 协议要求 Agent 声明单次生成能力并且不使用执行工具。图片题需要支持对应输入的 VLM 模型。不能以普通 MMMU 替代 MMMU-Pro。
 DeepSWE 可通过 `params.extra_params.task_ids` 选择任务；Terminal-Bench 使用上游顺序并通过 `limit` 选择前 N 题。上游参数由对应组件验证。
 
 两种沙箱使用同一个桥接与命令工具，Inspect 执行配置中指定的 Agent，不使用 EvalScope 的 mini-swe-agent 或 terminus-2。官方任务的 Agent/verifier 时限保留；额外实验上限只能收紧。参考答案和验收文件不传给 Agent。验收环境失败、缺少 reward 均记为错误，不伪造成得分 0。
@@ -161,7 +155,7 @@ MMMU-Pro 等基准更换上游实现后，提示词和判分协议可能与旧�
 ```text
 configs/                 # 共享定义、实验矩阵与分组验收配置
 src/agentexp/
-  agents/                # 接入契约、ReAct、Lifelong、图像输入
+  agents/                # 接入契约、独立 ReAct、图像输入
   benchmarks/            # 来源解析、Task 接入、评分声明、公共沙箱桥接
     workers/             # 独立依赖环境中的组件/沙箱进程
   models/                # 模型目录、参数、LiteLLM 与本地服务
@@ -183,8 +177,10 @@ scripts/                 # 调度、模型诊断、沙箱诊断
 .venv/Scripts/python.exe -X utf8 -m pytest -q
 ```
 
-回归覆盖真实 Inspect 执行、本地 HTTP 模型端点、上游提示词/解析/聚合、Lifelong 工具、取消清理、进程恢复和报告。
+回归覆盖真实 Inspect 执行、本地 HTTP 模型端点、上游提示词/解析/聚合、通用工具、取消清理、进程恢复和报告。
 `AGENTEXP_TEST_DOCKER=1` 才启用真实 Docker 验收；上游首次下载和镜像构建需要网络且可能耗时。合成题目的协议测试不等同于正式题集成绩。
 `scripts/verify_sandbox.py` 可用现有矩阵实验检查官方验收、命令超时或取消；`scheduled_run.py` 使用操作系统调度，不另建调度服务。
 
 CLI 退出码：0 成功，1 实验/报告部分失败，2 配置/依赖/清理问题，3 已有运行占用，130 用户取消。
+
+旧 Lifelong 适配器及其专属实验配置、测试和依赖 extra 已退役；现有 ReAct 适配器独立于 DreamArk 的旧 Agent program。`eval_results`、`VALIDATION.md` 和历史验收记录原样保留，其中的 Lifelong 名称及路径是历史记录，不代表当前支持。

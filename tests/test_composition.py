@@ -41,14 +41,14 @@ def test_agent_tool_override_does_not_mutate_shared_registry(tmp_path, make_mani
     config.pop('compare_agents')  # Different tool sets are intentionally not controlled comparisons.
     agents_path = tmp_path / 'shared/agents.yaml'
     agents = yaml.safe_load(agents_path.read_text())
-    agents['a1']['tools'] = {'factory':'agentexp.agents.lifelong_react:tools','params':{'source_path':'../../../python'}}
+    agents['a1']['tools'] = {'factory':'agentexp.tools:empty','params':{'source_path':'../../../src'}}
     agents_path.write_text(yaml.safe_dump(agents),encoding='utf-8')
     original = agents_path.read_bytes()
     config['agent_overrides'] = {'a1':{'tools':{'params':{'analyze_image':True}}}}
     write_experiment(path, config)
     manifest = load_manifest(path)
     assert manifest.variants[0].tools.params['analyze_image'] is True
-    assert manifest.variants[0].tools.params['source_path'] == str((tmp_path / 'shared/../../../python').resolve())
+    assert manifest.variants[0].tools.params['source_path'] == str((tmp_path / 'shared/../../../src').resolve())
     assert 'analyze_image' not in manifest.variants[1].tools.params
     assert agents_path.read_bytes() == original
 

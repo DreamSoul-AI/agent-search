@@ -1,10 +1,2 @@
 react:
   factory: agentexp.agents.react:create_agent
-lifelong:
-  factory: agentexp.agents.lifelong_react:create_agent
-  params:
-    source_path: ../../python
-  tools:
-    factory: agentexp.agents.lifelong_react:tools
-    params:
-      source_path: ../../python
