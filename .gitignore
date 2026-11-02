@@ -1,16 +1,13 @@
-.venv/
+# Tool-specific environments
 .pier-venv/
 .harbor-venv/
 .evalscope-venv/
+
+# Downloaded datasets; custom fixtures are versioned
 datasets/*
 !datasets/custom/
-__pycache__/
-*.egg-info/
-.pytest_cache/
+
+# Local evaluation and comparison outputs
 .test-tmp/
 eval_results/
 comparison_reports/
-build/
-dist/
-!configs/experiments/
-!configs/experiments/*.yaml
