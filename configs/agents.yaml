@@ -3,8 +3,8 @@ react:
 lifelong:
   factory: agentexp.agents.lifelong_react:create_agent
   params:
-    source_path: ../../python
+    source_path: ../../src
   tools:
     factory: agentexp.agents.lifelong_react:tools
     params:
-      source_path: ../../python
+      source_path: ../../src

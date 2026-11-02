@@ -12,7 +12,7 @@ from inspect_ai.log import read_eval_log
 
 from agentexp.runner import run_experiment
 
-SOURCE = str(Path(__file__).resolve().parents[2] / "python")
+SOURCE = str(Path(__file__).resolve().parents[2] / "src")
 
 
 @pytest.fixture(autouse=True)
