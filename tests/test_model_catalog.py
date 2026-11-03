@@ -9,7 +9,7 @@ from agentexp.config import ConfigurationError, ModelConfig, load_manifest
 from agentexp.models import server_arguments
 from agentexp.runner import generation_config, prepare, check_snapshot
 
-CATALOG = Path(__file__).resolve().parents[2] / "src/dreamark/backend/module/devtools/model_defaults.json"
+CATALOG = Path(__file__).resolve().parents[2] / "src/backend/module/devtools/model_defaults.json"
 
 
 def test_catalog_lists_only_chat_models():
