@@ -3,22 +3,25 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from agentexp.models.catalog import catalog_models
 from agentexp.config import ConfigurationError, ModelConfig, load_manifest
 from agentexp.models import server_arguments
 from agentexp.runner import generation_config, prepare, check_snapshot
 
-CATALOG = Path(__file__).resolve().parents[2] / "src/backend/module/devtools/model_defaults.json"
+MODELS_CONFIG = Path(__file__).resolve().parents[1] / "configs/models.yaml"
+CATALOG = (MODELS_CONFIG.parent / yaml.safe_load(MODELS_CONFIG.read_text(encoding="utf-8"))["catalog"]["path"]).resolve()
 
 
 def test_catalog_lists_only_chat_models():
     models = catalog_models(CATALOG)
     assert models["Qwen3.8-27B-UD-IQ3_S"]["kind"] == "VLM"
     assert models["Qwen3.6-35B-A3B-UD-Q4_K_M"]["kind"] == "VLM"
-    assert models["cloud-openrouter-xiaomi-mimo-v2.5"]["kind"] == "VLM"
+    assert models["cloud-openrouter-nvidia-nemotron-3.5-super-vl"]["kind"] == "VLM"
+    assert models["MiniCPM5-2B-Q8_0"]["kind"] == "LLM"
     assert "codex-default" not in models
-    assert "cloud-gemini-veo-3.1-generate-preview" not in models
+    assert "cloud-openrouter-x-ai-grok-imagine-video-1.5-lite" not in models
 
 
 def test_qwen_catalog_startup_and_generation_match(make_manifest, tmp_path):
@@ -78,12 +81,12 @@ def test_vlm_resolves_projector_and_freezes_its_hash(make_manifest, tmp_path):
 def test_cloud_catalog_uses_litellm_and_does_not_load_weights(make_manifest, monkeypatch):
     path, raw = make_manifest()
     with edit_registry(path, "models") as registry:
-        registry["profiles"]["model"]["model"] = {"catalog": {"path": str(CATALOG), "variant": "cloud-openrouter-xiaomi-mimo-v2.5"}}
+        registry["profiles"]["model"]["model"] = {"catalog": {"path": str(CATALOG), "variant": "cloud-openrouter-nvidia-nemotron-3.5-super-vl"}}
     write_experiment(path, raw)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-not-a-real-key")
     manifest = load_manifest(path)
     model = manifest.variants[0].model
-    assert model.type == "litellm" and model.model_name == "openrouter/xiaomi/mimo-v2.5"
+    assert model.type == "litellm" and model.model_name == "openrouter/nvidia/nemotron-3.5-super-vl:free"
     assert model.model_path is None and model.stream is True
     plan, _ = prepare(manifest)
     generation = plan["variants"]["v0--model"]["generation"]

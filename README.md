@@ -63,6 +63,8 @@ RefCOCO 保留默认 `bbox` 描述模式，主指标取官方 CIDEr，其余六�
 
 模型配置从 `configs/models.yaml` 读取，支持 DreamArk 模型目录、命名 profile、模型别名。Agent 在 `configs/agents.yaml` 定义。先按机器实际位置调整模型根目录和 llama-server 路径。云端密钥只配置环境变量名，不写入 YAML。
 
+默认目录指向 `src/backend/module/devtools/model_defaults.lock.json`，离线读取其中已编译的能力、算法引用与文件选择。`model_defaults.json` 是人工输入清单，不作为评测目录；更新默认模型后，应先按 [目录构建说明](../src/backend/module/devtools/README.md) 生成 lock，再运行评测配置验证。
+
 ## 唯一配置格式：实验矩阵
 
 ```yaml

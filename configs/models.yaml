@@ -1,6 +1,6 @@
 # One catalog supplies all supported LLM/VLM IDs; no YAML per local model.
 catalog: &catalog
-  path: ../../src/backend/module/devtools/model_defaults.json
+  path: ../../src/backend/module/devtools/model_defaults.lock.json
   model_root: ~/.dreamark/models/artifacts
 runtime:
   llama_cpp:
