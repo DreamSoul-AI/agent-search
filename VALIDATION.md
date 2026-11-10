@@ -223,7 +223,7 @@ DeepSWE 数据固定在 `0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea`，使用独�
 - 取消验收：真实容器内执行 `sleep 60` 时关闭客户端，worker 退出码 0，对应容器清理完成。证据：`eval_results/ab-cancel-e3a397c9497a`。
 - 真实 Agent 小样本：运行 `coding_pilot.yaml` 的 `abs-module-cache-flags`，官方 reward 0，F2P 0/20、P2P 3/3。样本因 100 万 Token 预算终止；实际计量 1,001,293 Token（输入 105,522、缓存读取 881,046、输出 14,725），当前调用结算后检查预算，因而允许该调用越过阈值。Agent 执行约 447.8 秒，样本总耗时约 486.6 秒，无模型 / 基础设施错误，无人工介入，清理正常。报告正确区分得分 0 与预算终止，不把命令退出码 0 当作任务成功。
 
-真实编码证据：`eval_results/20260922T050917-7257d473c7`；[标准报告](eval_results/20260922T050917-7257d473c7/reports/20260922T051738-356f482d4e/report.md)包含逐题状态和轨迹引用，`artifacts/ab-*/` 保存官方补丁、验证结果与日志。运行结束后检查未残留本次 `ab-*` 容器或 llama-server 进程。该样本验证了执行、计量、预算、官方评分与报告链路，未证明 Agent 已解决此任务，也不能据此比较 Lifelong 与普通 ReAct 的能力。
+真实编码证据：`eval_results/20260922T050917-7257d473c7`；标准报告（历史定位：`eval_results/20260922T050917-7257d473c7/reports/20260922T051738-356f482d4e/report.md`，当前工作树无此文件）包含逐题状态和轨迹引用，`artifacts/ab-*/` 保存官方补丁、验证结果与日志。运行结束后检查未残留本次 `ab-*` 容器或 llama-server 进程。该样本验证了执行、计量、预算、官方评分与报告链路，未证明 Agent 已解决此任务，也不能据此比较 Lifelong 与普通 ReAct 的能力。
 
 接入过程中发现的早期失败保留在原运行目录：算术旧运行因模型取消桥接错误而超时，修正后得到上述两题通过结果；首次编码运行的官方脚本因 Windows CRLF 转换无法执行，未得到有效得分。下载目录已恢复官方 Git blob 的 LF 内容，准备阶段新增校验，安装命令固定 `core.autocrlf=false`；没有修改官方任务或评分逻辑。
 
@@ -291,7 +291,7 @@ DeepSWE 数据固定在 `0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea`，使用独�
 | `openssl-selfsigned-cert` | 1.0 | 173.200 秒 |
 | `log-summary-date-ranges` | 1.0 | 158.861 秒 |
 
-证据：`eval_results/20260922T075618-66b1a2462f`；[标准报告](eval_results/20260922T075618-66b1a2462f/reports/20260922T080340-b5c1aed590/report.md)。保存了 Inspect 轨迹、Lifelong SQLite、官方验证结果及环境日志。三题属于有意选择的接入验证子集，不能将 3/3 解释为全量通过率，也不能据此证明 Lifelong 相对普通 ReAct 的优势。按用户选择，验证完成后使用 `terminal_full.yaml` 启动独立的全量实验，三题成绩不替代全量实验中的对应题目。
+证据：`eval_results/20260922T075618-66b1a2462f`；标准报告（历史定位：`eval_results/20260922T075618-66b1a2462f/reports/20260922T080340-b5c1aed590/report.md`，当前工作树无此文件）。保存了 Inspect 轨迹、Lifelong SQLite、官方验证结果及环境日志。三题属于有意选择的接入验证子集，不能将 3/3 解释为全量通过率，也不能据此证明 Lifelong 相对普通 ReAct 的优势。按用户选择，验证完成后使用 `terminal_full.yaml` 启动独立的全量实验，三题成绩不替代全量实验中的对应题目。
 
 首次全量尝试 `eval_results/20260922T080451-2904e8676c` 暴露了裸 Ubuntu 镜像没有 Python 的兼容性缺口：`adaptive-rejection-sampler` 在环境准备阶段报错，没有官方得分。为修复该问题主动停止了这次运行，停止时残留的本次任务容器已清理，原日志保留，不作为完整实验成绩。Terminal-Bench 现在在 Harbor 的 Agent 准备阶段按需安装带标准库的 `python3`，已有 Python 的镜像和 DeepSWE 不走安装路径，安装记录保留在 trial 产物中。先前只安装 `python3-minimal` 的检查未通过，证据保留于 `eval_results/20260922T081442-9507404a41`。
 
