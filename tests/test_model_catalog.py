@@ -38,13 +38,16 @@ def test_qwen_catalog_startup_and_generation_match(make_manifest, tmp_path):
     args = server_arguments(model, "llama-server")
     assert model.modalities == ["text", "image"]
     assert args[args.index("--mmproj") + 1] == str(projector)
-    assert args[args.index("--ctx-size") + 1] == "65536"
+    assert args[args.index("--ctx-size") + 1] == "73728"
     assert args[args.index("--parallel") + 1] == "1"
     assert args[args.index("--n-gpu-layers") + 1] == "-1"
     assert args[args.index("--fit") + 1] == "on"
     for key, value in {"flash-attn": "on", "cache-type-k": "q4_0", "cache-type-v": "q4_0",
-                       "spec-type": "draft-mtp", "spec-draft-n-max": "2", "threads": "20", "batch-size": "512", "load-mode": "mmap"}.items():
+                       "spec-type": "draft-mtp", "spec-draft-n-max": "2", "batch-size": "512",
+                       "ubatch-size": "256", "ctx-checkpoints": "0", "load-mode": "mmap"}.items():
         assert args[args.index(f"--{key}") + 1] == value
+    assert "--threads" not in args and "--threads-batch" not in args
+    assert "--no-mmproj-offload" in args
     assert "--warmup" in args and "--no-warmup" not in args
     assert "--mmap" not in args and "--no-mmap" not in args
     config = generation_config(manifest, manifest.variants[0])
