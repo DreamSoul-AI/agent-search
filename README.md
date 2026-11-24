@@ -5,7 +5,7 @@
 
 ## 安装
 
-在 `agent_benchmark/` 下执行。已验证的主环境是 Python 3.13；EvalScope 使用 Python 3.12。
+在 `research/agent_benchmark/` 下执行。已验证的主环境是 Python 3.13；EvalScope 使用 Python 3.12。
 
 ```powershell
 py -3.13 -m venv .venv
@@ -43,7 +43,7 @@ EvalScope 的已接入代码评分使用官方 ms-enclave 沙箱和测试程序�
 
 `benchmarks` 列出安装版本的目录、按优先级选择的来源和版本；`not_checked` 表示尚未验证该任务与 Agent 的组合，不能等同于全部可运行。`validate` 会加载所选题目并检查有效配置；正式实验前应先跑少量样本。
 
-当前逐项准备、实机验收和待处理项见 [BENCHMARK_READINESS.md](BENCHMARK_READINESS.md)。需要裁判／模拟用户模型、搜索服务或专属账户的项目单独记录，未用占位配置标记就绪。
+当前逐项准备、实机验收和待处理项见 [BENCHMARK_READINESS.md](<BENCHMARK_READINESS.md>)。需要裁判／模拟用户模型、搜索服务或专属账户的项目单独记录，未用占位配置标记就绪。
 
 同名及已确认的异名重复均优先使用 Inspect Evals。例如 MMMLU 使用 `mmlu_0_shot` / `mmlu_5_shot` 的 `language` 参数；EvalScope `agieval` 只补充 Inspect 未提供的 12 个子集，`race` 只补充 middle。不同版本的基准保持独立。来源选择不表示协议已支持。
 
@@ -63,7 +63,7 @@ RefCOCO 保留默认 `bbox` 描述模式，主指标取官方 CIDEr，其余六�
 
 模型配置从 `configs/models.yaml` 读取，支持 DreamArk 模型目录、命名 profile、模型别名。Agent 在 `configs/agents.yaml` 定义。先按机器实际位置调整模型根目录和 llama-server 路径。云端密钥只配置环境变量名，不写入 YAML。
 
-默认目录指向 `src/backend/module/devtools/model_defaults.lock.json`，离线读取其中已编译的能力、算法引用与文件选择。`model_defaults.json` 是人工输入清单，不作为评测目录；更新默认模型后，应先按 [目录构建说明](../src/backend/module/devtools/README.md) 生成 lock，再运行评测配置验证。
+默认目录指向 `src/backend/module/devtools/model_defaults.lock.json`，离线读取其中已编译的能力、算法引用与文件选择。`model_defaults.json` 是人工输入清单，不作为评测目录；更新默认模型后，应先按 [目录构建说明](<../../src/backend/module/devtools/README.md>) 生成 lock，再运行评测配置验证。
 
 ## 唯一配置格式：实验矩阵
 
