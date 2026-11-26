@@ -3,9 +3,15 @@
 用指定的 Agent 和模型运行 Benchmark，由 Inspect AI 统一执行、记录和恢复实验。
 基准选择顺序固定为 **Inspect Evals → EvalScope → 自建**。上游存在但加载失败、缺依赖或协议尚不支持时明确报错，不降级到另一个实现。
 
+## 迁移状态
+
+本分支从 AIOS 导入现有评测实现与相关提交历史。当前配置仍引用 AIOS 模型目录及本机运行时路径；独立运行与 Ollama 接入待后续适配。项目采用手动验证方式，测试入口见文末。
+
+[迁移来源与提交映射](<docs/开发记录 Development Record/2026-11-25 Agent Benchmark 迁入.md>) · [迁移完整性记录](<docs/运行记录 Run Record/2026-11-25 Agent Benchmark 迁移核对.md>)
+
 ## 安装
 
-在 `research/agent_benchmark/` 下执行。已验证的主环境是 Python 3.13；EvalScope 使用 Python 3.12。
+在本仓库根目录执行。已验证的主环境是 Python 3.13；EvalScope 使用 Python 3.12。
 
 ```powershell
 py -3.13 -m venv .venv
@@ -63,7 +69,7 @@ RefCOCO 保留默认 `bbox` 描述模式，主指标取官方 CIDEr，其余六�
 
 模型配置从 `configs/models.yaml` 读取，支持 DreamArk 模型目录、命名 profile、模型别名。Agent 在 `configs/agents.yaml` 定义。先按机器实际位置调整模型根目录和 llama-server 路径。云端密钥只配置环境变量名，不写入 YAML。
 
-默认目录指向 `src/backend/module/devtools/model_defaults.lock.json`，离线读取其中已编译的能力、算法引用与文件选择。`model_defaults.json` 是人工输入清单，不作为评测目录；更新默认模型后，应先按 [目录构建说明](<../../src/backend/module/devtools/README.md>) 生成 lock，再运行评测配置验证。
+默认目录指向 `src/backend/module/devtools/model_defaults.lock.json`，离线读取其中已编译的能力、算法引用与文件选择。`model_defaults.json` 是人工输入清单，不作为评测目录；更新默认模型后，应先按 [目录构建说明](https://github.com/DreamSoul-AI/aios/blob/0c7be81c9bf24960aae916feaa012c3bcede34aa/src/backend/module/devtools/README.md) 生成 lock，再运行评测配置验证。
 
 ## 唯一配置格式：实验矩阵
 

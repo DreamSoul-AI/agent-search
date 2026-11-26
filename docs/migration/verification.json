@@ -1,0 +1,12 @@
+{
+  "source_commit": "0c7be81c9bf24960aae916feaa012c3bcede34aa",
+  "source_subtree": "research/agent_benchmark",
+  "source_tree": "2a36344524baee23f412dbf7d7576ba5766f7452",
+  "extracted_tip": "af3e4b3b21884424715518ef3fb731a37991a095",
+  "extracted_tree": "2a36344524baee23f412dbf7d7576ba5766f7452",
+  "preserved_commits": 30,
+  "files": 68,
+  "every_commit_snapshot_identical": true,
+  "author_committer_dates_messages_identical": true,
+  "runtime_tests": "not run; migration integrity only"
+}
